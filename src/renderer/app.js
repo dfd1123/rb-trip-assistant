@@ -263,14 +263,17 @@ function fillApply(d){
   refreshApply();
   if(ov){ if(!$('#a_uber').value) $('#a_uber').value = (META.config.rates && META.config.rates.uberUsdPerDay) || ''; recalcOverseas(); if(!d.rate && META.config.fxKeySet) lookupRate(); }
   applyCarRule();
+  if(d.reason || d.destination || dt.start) revealApply();   // 채워졌으면 아래(티켓·제출 준비) 펼침 — ux.js 에서 window.fillApply 를 감싸던 방식은 배포본(IIFE 번들)에서 안 걸려 [직접 입력]을 눌러야 보였음 (2026-11-30)
 }
 /** 신청서 전체 비우기 ([새로 작성], 그룹웨어 입력이 끝났을 때) */
 function resetApply(scope = '국내'){
   quickSeq++;   // 진행 중인 [자동 작성] 답은 버림
+  setFold('#aFold', false);
   fillApply({}); fareShot = '';
   $('#q_memo').value = ''; $('#q_status').textContent = ''; $('#a_err').textContent = '';
   setRadio('a_scope', scope); refreshApply();   // 해외 입력칸은 fillApply 가 비움
   markNeed([]); showMealPlan(null);
+  $('#tab-apply').classList.add('pre');   // 새로 작성 = 다시 한 줄 칸만
 }
 $('#btnNewApply').onclick = () => { resetApply(); $('#q_memo').focus(); };
 let titleTimer;
@@ -906,6 +909,7 @@ async function openReport(id){
   const d = await rpc('/api/draft', {id}); if(seq === reportOpenSeq) showReport(id, d);
 }
 async function showReport(id, r, extra = ''){
+  setFold('#rFold', false);
   if(!currentTrip || currentTrip.trip_id !== r.draft.trip_id){ rqFiles = []; $('#rq_memo').value = ''; ['#r_err', '#rq_status', '#rErr'].forEach(id => { const x = $(id); if(x) x.textContent = ''; }); if($('#rPaste')) $('#rPaste').value = ''; }   // 다른 출장으로 바뀌면 영수증·메모·이전 출장의 오류 문구 비움
   currentTrip = r.draft; reportPrompt = r.prompt;
   renderRqFiles();
@@ -915,6 +919,7 @@ async function showReport(id, r, extra = ''){
   $('#tripList').classList.add('hidden'); $('#reportView').classList.remove('hidden');
   $('#reportView').classList.toggle('pre', !r.resumed);   // 처음 쓰는 보고서: 영수증·한 줄 칸만 → [✦ 자동 작성]하면 아래가 펼쳐짐
   if(r.resumed) maybeFuel();
+  maybeGuide();
 }
 function reportData(keepEmpty = false){
   return {...currentTrip, category: $('#r_category').value, fund: $('#r_fund').value, project: $('#r_project').value,

@@ -52,7 +52,6 @@ function wrapFill(name, root){
 wrapFill('fillApply', '#tab-apply');
 // 출장 신청 펼치기: 내용이 채워지면(자동 작성·다시 신청·전에 쓰던 신청서) 아래 칸을 보여 줌
 function revealApply(){ const t = $('#tab-apply'); if(!t.classList.contains('pre')) return; t.classList.remove('pre'); t.classList.add('reveal'); setTimeout(() => t.classList.remove('reveal'), 600); setTimeout(() => { if(typeof maybeGuide === 'function') maybeGuide(); }, 300); }
-{ const f = window.fillApply; window.fillApply = function(d = {}, ...a){ const r = f.call(this, d, ...a); const dt = d.dates || {}; if(d.reason || d.destination || dt.start || d.start) revealApply(); return r; }; }
 $('#aManual').onclick = e => { e.preventDefault(); revealApply(); };
 if($('#a_reason').value.trim() || $('#a_destination').value.trim() || $('#a_start').value) revealApply();
 wrapFill('fillReport', '#reportView');
@@ -207,8 +206,6 @@ function updateReport(){
 }, true)));
 setInterval(() => { try { updateApply(); updateReport(); foldBadge('#aFold'); foldBadge('#rFold'); foldBadge('#puFold'); updateFab(); } catch(e){ /* 화면 준비 전 */ } }, 350);
 // 다른 출장 보고서를 열거나 새로 작성하면 다시 접음
-const _showReport = window.showReport; if(typeof _showReport === 'function') window.showReport = async function(...a){ setFold('#rFold', false); return _showReport.apply(this, a); };
-const _resetApply = window.resetApply; if(typeof _resetApply === 'function') window.resetApply = function(...a){ setFold('#aFold', false); const r = _resetApply.apply(this, a); $('#tab-apply').classList.add('pre'); return r; };   // 새로 작성 = 다시 한 줄 칸만
 
 /* ---------- 화면을 새로 그려도(개발 중 코드 반영 등) 보던 탭 유지 ---------- */
 $$('nav button').forEach(b => b.addEventListener('click', () => { try { sessionStorage.ta_tab = b.dataset.tab; } catch(e){ /* */ } }));
@@ -322,5 +319,4 @@ function currentGuide(){
 }
 function maybeGuide(){ setTimeout(() => { const busy = $('#dim').classList.contains('on') || $$('#cfmModal.on, #askModal.on, #carModal.on, #loginModal.on, #vsAskModal.on').length; const k = currentGuide(); if(k && !busy) gdStart(k); }, 600); }
 $$('nav button, .trip-view label, input[name=pu_view]').forEach(b => b.addEventListener(b.tagName === 'INPUT' ? 'change' : 'click', maybeGuide));
-if(typeof window.showReport === 'function'){ const _sr = window.showReport; window.showReport = async function(...a){ const r = await _sr.apply(this, a); maybeGuide(); return r; }; }
 maybeGuide();
