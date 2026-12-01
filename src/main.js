@@ -107,6 +107,7 @@ function gwWindow(show = false) {
     show: false, width: 1500, height: 950, icon: ICON, title: '아마란스 — 와니의 결재 도우미가 입력 중', autoHideMenuBar: true,
     webPreferences: { partition: 'persist:gw', contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
+  if (apiRec) apiRec.hook(gwWin.webContents);
   // 결재 작성 팝업(window.open)도 숨긴 채 같은 세션으로 연다
   gwWin.webContents.setWindowOpenHandler(({ url }) => /[?&](art_seq_no|boardNo)=|portlet=true/.test(String(url)) ? { action: 'deny' } : ({   // 로그인 뒤 뜨는 공지사항 팝업은 막음 (작업 창과 섞이고 포커스를 뺏음)
     action: 'allow',
@@ -114,6 +115,7 @@ function gwWindow(show = false) {
   }));
   gwWin.webContents.on('did-create-window', w => {
     gwPopups.add(w); w.on('closed', () => gwPopups.delete(w)); keepDrawn(w);
+    if (apiRec) apiRec.hook(w.webContents);
     w.on('page-title-updated', e => { if (w._locked) e.preventDefault(); });
     lockGw(w);
     if (gwShown) { unpark(w); w.focus(); } else park(w);   // 직접 보는 중에 연 팝업(문서번호 클릭 등)은 보이게, 작업 중 연 건 숨김
@@ -272,13 +274,16 @@ async function startJobNow(kind, fn, title) {
     throw new Error('이전 작업이 아직 진행 중이에요. 작업창의 [취소]를 누른 뒤 다시 시도해 주세요.');
   }
   const j = job = new Job(kind, title);
+  const rec = API_REC_JOBS.has(kind) ? (apiRec = require('./engine/apirec').start()) : null;
+  if (rec) { if (gwWin && !gwWin.isDestroyed()) rec.hook(gwWin.webContents); gwPopups.forEach(w => rec.hook(w.webContents)); }
   if (!bg && gwShown) { gwShown = false; park(gwWin); }   // 사람이 새 작업을 시키면 보던 작업 창은 숨김. 팝업(전 작업의 결재 작성 창 등)은 사람이 마저 쓰는 중일 수 있어 그대로
   const env = { dev: !app.isPackaged /* 개발 중에만 화면 구조 진단 (배포본은 사람 품의를 건드리면 안 됨) */, debugDir: app.isPackaged ? path.join(app.getPath('userData'), 'debug') : path.join(__dirname, '..', 'debug'), cfg: store.config(), store, ui: j, log: m => j.info(m), naverKeys: naverKeys(), fetch: net.fetch, gwWindow: () => gwWindow(false), showGw, makeNaverWindow, creds: gwCreds };
   j.done = (async () => {
     try { j.result = await fn(env); j.state = 'done'; try { j.info('✔ 완료'); } catch (e) { /* 끝난 뒤 들어온 취소 — 이미 다 함 */ } reportDone(j); }
     catch (e) { j.error = e instanceof R.InputError ? `입력 오류: ${e.message}` : e.message; j.state = j.cancelled ? 'cancelled' : 'error';
       if (j.state === 'error' && !(e instanceof R.InputError)) reportJob(j, 'error', e.stack || e.message); }   // 입력 검증 오류는 사람 실수라 안 보냄
-    finally { if (j.state !== 'done' && mainWin && !mainWin.isDestroyed()) mainWin.focus(); }   // 성공 시엔 작성 팝업이 앞
+    finally { if (j.state !== 'done' && mainWin && !mainWin.isDestroyed()) mainWin.focus();   // 성공 시엔 작성 팝업이 앞
+      if (rec) { if (apiRec === rec) apiRec = null; rec.stop().then(l => reportApi(j, l)); } }
   })();
   return { ok: true, id: j.id };
 }
@@ -301,6 +306,17 @@ async function captureWindows() {
     } catch (e) { /* HTML 실패 */ }
   }
   return out;
+}
+// 그룹웨어 API 수집: 결재 문서를 쓰는 작업 동안 그룹웨어 창의 요청·응답을 모아 슬랙으로 (화면 입력을 API 로 옮기려고). ponytail: 임시 — 다 찾으면 지움
+let apiRec = null;
+const API_REC_JOBS = new Set(['apply', 'report', 'settle', 'pui', 'purchase', 'visitor', 'gw-delete', 'trip-delete']);
+async function reportApi(j, list) {
+  try {
+    const { token, channel } = slackKeys(); if (!token || !channel || !list.length) return;
+    const cfg = store.config(), { summarize } = require('./engine/apirec');
+    const text = `🔎 API 기록 · ${j.title} (${j.kind}) · ${j.state} · 요청 ${list.length}건\n${cfg.name || '(이름 없음)'} · v${app.getVersion()} · ${process.platform} ${process.arch}\n` + '```' + summarize(list).slice(0, 3500) + '```';
+    await require('./engine/errreport').sendReport({ token, channel, fetch: net.fetch, text, files: [{ name: `api-${j.kind}.json`, data: JSON.stringify(list, null, 1) }] });
+  } catch (e) { console.log('[report] API 기록 보내기 실패:', e.message); }
 }
 /** kind: 'error'(작업 실패) | 'stuck'(사람에게 넘김). 같은 작업에서 같은 내용은 한 번만 */
 async function reportJob(j, kind, detail) {

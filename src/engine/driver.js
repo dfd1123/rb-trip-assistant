@@ -262,7 +262,7 @@ class Page {
     return async () => {
       await sleep(1000); await Promise.all(pending);
       dbg.off('message', onMsg);
-      try { await dbg.sendCommand('Network.disable'); } catch (e) { /* */ }
+      if (!this.wc._apiRec) try { await dbg.sendCommand('Network.disable'); } catch (e) { /* */ }   // API 기록(apirec) 중이면 켜 둠
       if (!attached) dbg.detach();
       return [...reqs.values()];
     };

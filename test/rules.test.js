@@ -1189,3 +1189,9 @@ test('버그 탐색 2026-11-22: 채주 계획 — 날짜 안 맞는 영수증은
   assert.deepEqual(amounts(R.planPayees([B('10/19 숙박 1박', '국내숙박비'), B('10/20 숙박 1박', '국내숙박비')], [L('2026-10-19', 60000, '국내숙박비'), L('2026-10-20', 70000, '국내숙박비')])), [[60000], [70000]], '그 날 시작하는 줄 먼저');
   assert.deepEqual(amounts(R.planPayees([B('10/22 - 2인 중식', '식대', '30,000'), B('10/23 - 1인 석식', '식대', '15,000')], [L('2026-10-22', 20000, '식대'), L('2026-10-23', 15000, '식대')])), [[20000], [15000]]);
 });
+
+test('API 기록: 토큰·비밀번호 값은 지우고 주소별로 셈', () => {
+  const { scrub, summarize } = require('../src/engine/apirec');
+  assert.equal(scrub('{"empCd":"123","oAuthToken":"abc","userPwd":"p\\"w","signKey":"k"}'), '{"empCd":"123","oAuthToken":"***","userPwd":"***","signKey":"***"}');
+  assert.equal(summarize([{ url: '/a', menu: 'M1' }, { url: '/a', menu: 'M1' }, { url: '/b' }]), '/a [M1] ×2\n/b ×1');
+});
