@@ -1469,7 +1469,7 @@ class Amaranth {
       const shown = all('td.rg-data-cell', tr).filter(hit);
       const el = cell(g, r, c);
       if (el && hit(el)) { const b = el.getBoundingClientRect(); return { pt: { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) } }; }
-      const h0 = all('.rg-header-cell', g).find(x => norm(x.textContent) === norm(c));
+      const h0 = all('.rg-header-cell', g).find(x => hdrName(x) === norm(c));
       const ref = el || h0; if (!ref || !shown.length) return { dir: 1 };
       const x = ref.getBoundingClientRect().left, first = shown[0].getBoundingClientRect().left;
       return { dir: x < first ? -1 : 1 }; }, gridHdr, row, col);
@@ -1666,12 +1666,12 @@ class Amaranth {
       await p.selectAll(); await p.type(payee); await p.key('Enter');
       await sleep(600);
       // 같은 글자가 둘 이상(대표자명이 같은 거래처 등)이면 거래처코드도움 창이 뜬다 → '이름(임직원)' 줄을 고른다. 창이 늦게 떠도 3초까지 본다 (전엔 한 번만 보고 '거래처명이 안 채워짐'으로 멈췄음)
-      const st = await p.waitFor((r, nm) => { if (dialog('거래처코드도움')) return 'help'; const g = grid('거래처코드'); if (!g) return null; const f = rows(g).findIndex(tr => /rg-focused-row/.test(tr.className));
+      const st = await p.waitFor((r, nm) => { if (dialog('거래처코드도움') || dialog('사원코드도움')) return 'help'; const g = grid('거래처코드'); if (!g) return null; const f = rows(g).findIndex(tr => /rg-focused-row/.test(tr.className));
         const v = rowVals(g, f >= 0 ? f : r); return v && norm(v['거래처명'] || '').includes(norm(nm)) ? 'ok' : null; }, [k, payee], { timeout: 3000 });
       if (st === 'help') {
         // 같은 이름이 여럿(CFO·임직원_개발2팀·카드[5302] 등) → 사람에게 모달로 고르게 하고, 이 작업(결재건) 동안은 그걸로 (사용자 요청 2026-10-22)
         this.log(`  거래처 '${payee}' 검색 결과가 여러 건 → 코드도움에서 선택`);
-        await this.pickInCodeHelp('^거래처코드도움$', payee, { label: `'${payee}'`, remember: `거래처:${payee}` });
+        await this.pickInCodeHelp('^(거래처|사원)코드도움$', payee, { label: `'${payee}'`, remember: `거래처:${payee}` });
       }
       if (!(await filled())) throw new Error(`거래처명이 안 채워짐`);
     } catch (e) {

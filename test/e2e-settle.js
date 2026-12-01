@@ -327,6 +327,14 @@ app.whenReady().then(async () => {
       assert.ok(ui.logs.every(m => !/목록에 없음/.test(m)), '9월 품의를 목록에서 찾아야 함');
       console.log('E2E 정산 두 달 전 품의 찾기 · 품의대기 알림 OK');
     }
+    if (run(18)) {
+      // ---- 18) 채주유형 '사원등록': 채주내역 첫 열이 사원코드·사원명 (2026-12-01 최현서 — '결의서전송 창이 닫혔어요'로 멈춤) ----
+      mock.setSettle(STATE({ empPayee: true })); ui.logs.length = 0;
+      await runner.runReport(env, report(exp1));
+      const e18 = mock.getSettle().approve[0].resolutions.find(r => r.결의구분 === '지출결의서');
+      assert.ok(e18 && e18.budgets.some(b => b.payees.some(p => p.saved && p.거래처명)), '사원 채주 줄이 저장돼야 함');
+      console.log('E2E 정산 사원등록 채주 (사원코드·사원명 열) OK');
+    }
 
   } catch (e) {
     code = 1; console.error('E2E 정산 실패:', e.stack || e);

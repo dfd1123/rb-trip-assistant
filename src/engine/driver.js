@@ -79,19 +79,21 @@ const rgSelect = (r, i) => {
   if (r.iface) { r.iface.setSelection({ rowIndex: i }); return true; }
   return false;
 };
-const grid = hdr => all('.rg-root').find(r => vis(r) && all('.rg-header-cell', r).some(h => norm(h.textContent) === norm(hdr)));
+// 채주유형 '사원등록'이면 채주내역 첫 두 열이 사원코드·사원명 — 거래처 열과 같은 칸
+const hdrName = h => { const t = norm(h.textContent); return t === '사원코드' ? '거래처코드' : t === '사원명' ? '거래처명' : t; };
+const grid = hdr => all('.rg-root').find(r => vis(r) && all('.rg-header-cell', r).some(h => hdrName(h) === norm(hdr)));
 // 그리드가 없으면(창이 닫힘) 빈 목록 — all(sel, undefined) 는 문서 전체라 아래 화면 그리드를 건드렸음 (자가 테스트 2026-10-28)
-const headers = g => g ? all('.rg-header-cell', g).map(h => norm(h.textContent)) : [];
+const headers = g => g ? all('.rg-header-cell', g).map(hdrName) : [];
 const rows = g => g ? all('tr.rg-data-row', g) : [];
 // 칸 찾기: 헤더 순서가 아니라 '헤더 바로 아래 위치'로 (채주내역 '계좌번호'처럼 헤더 하나가 칸 두 개를 덮으면 순서가 어긋난다)
 const cellUnder = (h, r) => { const a = h.getBoundingClientRect(), x = a.left + a.width / 2;
   return all('td.rg-data-cell', r).find(td => { const b = td.getBoundingClientRect(); return b.width > 0 && b.left <= x && b.right >= x; }) || null; };
 // 헤더 수와 칸 수가 같으면 순서로, 다르면(덮는 헤더가 있으면) 위치로
 const cellFor = (g, r, h, i) => { const c = all('td.rg-data-cell', r); return c.length === all('.rg-header-cell', g).length ? c[i] : cellUnder(h, r); };
-const cell = (g, row, hdr) => { const r = rows(g)[row]; const hs = all('.rg-header-cell', g); const i = hs.findIndex(h => norm(h.textContent) === norm(hdr));
+const cell = (g, row, hdr) => { const r = rows(g)[row]; const hs = all('.rg-header-cell', g); const i = hs.findIndex(h => hdrName(h) === norm(hdr));
   return r && i >= 0 ? cellFor(g, r, hs[i], i) || null : null; };
 const rowVals = (g, row) => { const r = rows(g)[row]; if (!r) return null; const hs = all('.rg-header-cell', g);
-  return Object.fromEntries(hs.map((h, i) => { const td = cellFor(g, r, h, i); return [norm(h.textContent), td ? td.textContent.trim() : undefined]; })); };
+  return Object.fromEntries(hs.map((h, i) => { const td = cellFor(g, r, h, i); return [hdrName(h), td ? td.textContent.trim() : undefined]; })); };
 `;
 
 class Page {
