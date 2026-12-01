@@ -42,7 +42,8 @@ const TRANSPORT_MODES = {
   corporate: { check: ['법인차량'], autoFare: false },
   overseas: { check: [], autoFare: false },   // 해외출장: 국내 교통편 체크 없음 (항공·현지교통은 경비 줄로)
 };
-const CORPORATE_CARS = ['스타렉스', '스포티지(2550)', '스포티지(5717)', '스포티지(5718)', '그랜져', '캐스퍼', 'QM6', 'K5'];
+// 출장신청 양식 '법인차량 이용시' 체크박스 그대로 (양식이 바뀌면 여기만, 화면 목록은 테스트가 맞춰 봄)
+const CORPORATE_CARS = ['스타렉스', '스포티지(2550)', '스포티지(5717)', '스포티지(5718)', '캐스퍼', 'QM6', '스포티지(4241)'];
 const APPLY_CATEGORIES = ['일반', '연구과제'];
 const PROJECT_ITEM = '선급과제비(연구활동비)';   // 연구과제 출장 예산과목 (사업 = 그 과제)
 const REPORT_CATEGORIES = ['로봇', '천문', '생산', '기타', '정부과제'];

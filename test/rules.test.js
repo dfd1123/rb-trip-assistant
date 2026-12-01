@@ -1135,7 +1135,10 @@ test('버그 탐색 2026-11-22: 한 줄 메모 날짜·시각·동행자·사유
   assert.equal(A('내일 판교 고객 미팅 안건').reason, '고객 미팅 안건');
   assert.equal(A('내일 판교 회의 저녁 늦게 복귀').reason, '회의');
   assert.equal(Q.parseMode('모레 현대자동차 남양연구소 시험').mode, '');
-  assert.deepEqual(Q.parseMode('법인차 그랜저'), { mode: 'corporate', corporate_car: '그랜져', matched: [] });
+  assert.deepEqual(Q.parseMode('법인차 스포티지 4241'), { mode: 'corporate', corporate_car: '스포티지(4241)', matched: [] });
+  const html = require('fs').readFileSync(require('path').join(__dirname, '../src/renderer/index.html'), 'utf8');
+  const shown = [...html.match(/<select id="a_corporate_car">([\s\S]*?)<\/select>/)[1].matchAll(/<option>([^<]+)<\/option>/g)].map(m => m[1]);
+  assert.deepEqual(shown, R.CORPORATE_CARS);   // 화면에서 고를 수 있는 차 = 양식에 있는 차 (없는 차를 고르면 본문에서 못 찾아 멈춤)
 });
 
 test('버그 탐색 2026-11-22: 규칙 (조사·출장일·품의 제목·알림·식대 한도·해외 영수증)', () => {

@@ -1,5 +1,5 @@
 'use strict';
-const { placeTokens, AMBIGUOUS_PLACES } = require('./rules');
+const { placeTokens, AMBIGUOUS_PLACES, CORPORATE_CARS: CARS } = require('./rules');
 // "한 줄 메모" → 신청서 입력값. AI 없이 동작하는 규칙 파서 + 회사 규정 경비 계산.
 // AI 키가 있으면 ai.js 가 사유·목적 문장을 더 자연스럽게 다듬고, 금액은 항상 여기 규칙으로 계산한다.
 
@@ -185,16 +185,15 @@ function parseTimes(text, am = false) {
 }
 
 // ---------- 교통편 / 동행자 ----------
-const CARS = ['스타렉스', '스포티지(2550)', '스포티지(5717)', '스포티지(5718)', '그랜져', '캐스퍼', 'QM6', 'K5'];
 function parseMode(text) {
-  text = String(text || '').replace(/그랜저/g, '그랜져');   // 바른 표기 '그랜저' 도 (차량 목록은 그룹웨어 표기)
+  text = String(text || '');
   const car = CARS.find(c => text.includes(c.replace(/\(.*\)/, '')) && (c.includes('(') ? text.includes(c.match(/\((\d+)\)/)[1]) : true));
   if (/법인\s*차|회사\s*차|법인\s*차량/.test(text) || car) return { mode: 'corporate', corporate_car: car || '', matched: [] };
   if (/KTX|SRT|기차|열차|대중\s*교통|버스|지하철|고속버스|ITX/i.test(text)) return { mode: 'transit', matched: [] };
   if (/자차|자가용|내\s*차|(?<![가-힣])차\s*로|운전|(?<![가-힣])자동차/.test(text)) return { mode: 'car', matched: [] };   // 현대자동차·교차로 는 자차 아님
   return { mode: '', matched: [] };
 }
-const NOT_NAMES = /자차|기차|버스|열차|법인|차량|검증|미팅|회의|지원|출장|업무|당일|스타렉스|스포티지|그랜져|캐스퍼|렉스/;
+const NOT_NAMES = /자차|기차|버스|열차|법인|차량|검증|미팅|회의|지원|출장|업무|당일|스타렉스|스포티지|캐스퍼|렉스/;
 const TITLES = '(?:과장|차장|부장|대리|주임|사원|팀장|책임|선임|수석|연구원|이사|상무|전무|실장|소장|매니저|프로|대표)';   // "박지성 과장님이랑" 의 이름은 박지성 (전엔 '과장'을 이름으로 읽음)
 function parseCompanions(text) {
   let m = /동행(?:자)?\s*[:：]\s*([가-힣]{2,4}(?:\s*[,、·]\s*[가-힣]{2,4})*)/.exec(text);
@@ -326,7 +325,7 @@ function templatePurpose({ destination, reason, companions }) {
  * ctx: { today, places, defaults: {mode}, rates, origin }
  */
 function quickApply(memo, ctx = {}) {
-  const text = String(memo || '').trim().replace(WEEKDAY_PAREN, '').replace(/그랜저/g, '그랜져');   // 날짜 뒤 요일 괄호는 처음부터 지워야 사유에서도 날짜가 빠진다
+  const text = String(memo || '').trim().replace(WEEKDAY_PAREN, '');   // 날짜 뒤 요일 괄호는 처음부터 지워야 사유에서도 날짜가 빠진다
   const today = ctx.today || new Date();
   const places = ctx.places || [];
   const dates = parseDates(text, today);

@@ -162,6 +162,19 @@ app.whenReady().then(async () => {
       console.log('E2E 정산 보고서 본문 OK');
     }
 
+    // ---- 출장신청 본문: 고를 수 있는 법인차량이 전부 양식에 있음 ----
+    {
+      const { FILL_JS } = require('../src/engine/editorFill');
+      const w = new BrowserWindow({ show: false });
+      for (const car of R.CORPORATE_CARS) {
+        await w.loadFile(path.join(__dirname, 'fixtures', 'apply_form_body.html'));
+        const res = await w.webContents.executeJavaScript(`(${FILL_JS})(${JSON.stringify({ fields: [{ label: '법인차량이용시', check: [car] }] })})`);
+        assert.deepEqual(res.missing, [], `양식에 없는 차: ${car}`);
+      }
+      w.destroy();
+      console.log('E2E 출장신청 법인차량 목록 OK');
+    }
+
     // ---- 구매의뢰서 본문 채우기 (실제 양식 HTML) ----
     {
       const { FILL_JS, purchasePayload } = require('../src/engine/editorFill');
