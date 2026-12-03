@@ -1114,13 +1114,16 @@ class Amaranth {
     let ri = await find();
     if (ri < 0) {   // 품의일자를 품의한 달 1일~말일로 → 조회. 시작만 바꿔 9/1~11/30 으로 두면 목록이 11월 그대로였음 (2026-11-26 리눅스)
       const [y, m] = ym.split('-').map(Number), want = [`${ym}-01`, `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`];
-      const dateBox = () => p.eval(() => { const lb = all('*').find(e => ownText(e) && vis(e) && norm(e.textContent) === '품의일자'); if (!lb) return null;
+      const DATE_INS = `() => { const lb = all('*').find(e => ownText(e) && vis(e) && norm(e.textContent) === '품의일자'); if (!lb) return [];
         let c = lb; for (let i = 0; c && i < 6 && !all('input', c).filter(vis).length; i++) c = c.parentElement;
-        const ins = c ? all('input', c).filter(vis) : []; return ins.length ? { pts: ins.map(center), vals: ins.map(x => x.value) } : null; });
+        return c ? all('input', c).filter(vis) : []; }`;
+      const dateBox = () => p.eval(`() => { const ins = (${DATE_INS})(); return ins.length ? { pts: ins.map(center), vals: ins.map(x => x.value) } : null; }`);
+      // 클릭만으론 시작 칸에 커서가 안 들어가는 때가 있음 → 끝 칸만 바뀌어 시작보다 앞서니 시작 날짜로 되돌아감 (12-01 ~ 12-01, 2026-12-03 윈도우)
+      const focusDate = i => p.eval(`i => { const el = (${DATE_INS})()[i]; if (!el) return false; el.focus(); el.select(); return document.activeElement === el; }`, i);
       const same = b => b.vals.map(x => x.replace(/\D/g, '')).join('~') === want.slice(0, b.pts.length).map(x => x.replace(/\D/g, '')).join('~');   // 화면 꼴 2026-09-01 / 20260901 둘 다
       let box = await dateBox();
       for (let t = 0; box && t < 2 && !same(box); t++) {   // 시작 먼저 (끝이 시작보다 앞서면 막힐 수 있음)
-        for (let i = 0; i < Math.min(2, box.pts.length); i++) { await p.click(box.pts[i]); await p.selectAll(); const d = want[i].replace(/-/g, ''); if (t) await p.typeKeys(d); else await p.type(d); await p.key('Enter'); await sleep(400); }   // 안 먹었으면 키를 하나씩으로 다시
+        for (let i = 0; i < Math.min(2, box.pts.length); i++) { await p.click(box.pts[i]); if (!await focusDate(i)) await p.selectAll(); const d = want[i].replace(/-/g, ''); if (t) await p.typeKeys(d); else await p.type(d); await p.key('Enter'); await sleep(400); }   // 안 먹었으면 키를 하나씩으로 다시
         box = await dateBox();
       }
       if (box && !same(box)) this.log(`(품의일자 칸이 ${box.vals.join(' ~ ')} 로 남음, 원한 값 ${want.join(' ~ ')})`);

@@ -335,6 +335,17 @@ app.whenReady().then(async () => {
       assert.ok(e18 && e18.budgets.some(b => b.payees.some(p => p.saved && p.거래처명)), '사원 채주 줄이 저장돼야 함');
       console.log('E2E 정산 사원등록 채주 (사원코드·사원명 열) OK');
     }
+    if (run(19)) {
+      // ---- 19) 지난달 품의인데 클릭으로 시작 칸에 커서가 안 들어감 → 끝만 바뀌어 12-01 ~ 12-01 로 남던 것 (2026-12-03 배효인, 윈도우) ----
+      const st19 = STATE({ fromNoClickFocus: true }); Object.assign(st19.approve[0], { key: '2026-09|28|7', 품의연월: '2026-09', 품의일: '28', 순번: '7' });
+      mock.setSettle(st19); ui.logs.length = 0;
+      store.save('t19', { ...store.load('t1'), id: 't19', gwApply: { key: '2026-09|28|7', ym: '2026-09', day: '28', seq: '7' } });
+      await runner.runReport(env, { ...report(exp1), trip_id: 't19' });
+      assert.ok(ui.logs.every(m => !/품의일자 칸이|목록에 없음/.test(m)), ui.logs.filter(m => /품의일자|목록에 없음/.test(m)).join(' / '));
+      const e19 = mock.getSettle().approve[0].resolutions.find(r => r.결의구분 === '지출결의서');
+      assert.ok(e19 && e19.결의번호, '지난달 품의 정산·전송');
+      console.log('E2E 정산 시작 날짜 칸 클릭으로 커서 안 들어감 OK');
+    }
 
   } catch (e) {
     code = 1; console.error('E2E 정산 실패:', e.stack || e);

@@ -72,6 +72,10 @@
     const from = A.from || monthStart(), to = A.to || today().replace(/-/g, ''), shown = T.approve.filter(r => { const d = `${r.품의연월.replace('-', '')}${String(r.품의일).padStart(2, '0')}`; return d >= from && d <= to; });   // 실제처럼 끝 날짜도 거름
     A.rows = shown;
     $('#app').innerHTML = css + `<div class="s-root"><h3>품의서승인(복수)</h3><div><span>품의일자</span> <span><input type="text" id="sFrom" value="${from}"> ~ <input type="text" id="sTo" value="${to}"></span> <button class="OBTConditionPanel_searchButton__x" id="sFind">조회</button> <button id="sOpen">결의서전송/취소</button></div>${grid('appr', TOPC, shown, { check: A.check })}</div>`;
+    // 실제처럼: 끝이 시작보다 앞서면 시작 날짜로 되돌림. T.fromNoClickFocus: 클릭으로는 시작 칸에 커서가 안 들어감 (2026-12-03 윈도우)
+    const clamp = () => { const f = $('#sFrom').value.replace(/\D/g, ''), t = $('#sTo').value.replace(/\D/g, ''); if (t && f && t < f) $('#sTo').value = $('#sFrom').value; };
+    $('#sTo').addEventListener('change', clamp); $('#sTo').addEventListener('keydown', e => { if (e.key === 'Enter') clamp(); });
+    if (T.fromNoClickFocus) $('#sFrom').addEventListener('mousedown', e => e.preventDefault());
     $('#sFind').onclick = () => { A.from = $('#sFrom').value.replace(/\D/g, '').slice(0, 8) || monthStart(); A.to = $('#sTo').value.replace(/\D/g, '').slice(0, 8) || today().replace(/-/g, ''); A.check.clear(); approvePage(); };
     $('#sOpen').onclick = () => { const k = [...A.check][0]; if (k == null) return alertBox('품의를 선택해 주세요.'); if (A.check.size > 1) return alertBox('한 건의 품의서만 전송할 수 있습니다.'); openTransfer(A.rows[k]); };   // 실제처럼 두 건 이상 체크면 막음
   }
