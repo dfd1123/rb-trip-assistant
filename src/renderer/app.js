@@ -65,7 +65,7 @@ function expRow(tbody, e={}, onchange){
   const tr = document.createElement('tr');
   const tid = tbody.closest('table').id;   // a_exp(신청) / r_exp(보고)
   const opts = Object.entries(META.items).filter(([k]) => tid!=='a_exp' || k!=='domestic_transport')
-    .map(([k,v]) => `<option value="${k}">${v.replace('여비교통비(판)_','')}</option>`).join('');
+    .map(([k,v]) => `<option value="${k}">${v.split('_').pop()}</option>`).join('');
   const proofCell = tid === 'r_exp' ? '<td class="proof"><button class="btn small add">+ 증빙 첨부</button><div class="files"></div></td>' : '';
   const payCell = tid === 'r_exp' ? '<td><select class="pay"><option value="personal">개인</option><option value="card">법인카드</option></select><label class="novat hidden" title="항공권·주유비 등 부가세 공제가 안 되는 건: 부가세 0, 공급가액 = 결제 금액"><input type="checkbox" class="nv"> 면세</label></td>' : '';   // 결제: 법인카드면 공급가액 = 합계 − 부가세, 법인카드는 자금계획일이 익월 23일
   tr.innerHTML = `<td><select class="item">${opts}</select></td><td><input class="amt" inputmode="numeric"></td>${payCell}<td>${tid === 'r_exp' ? '<div class="memo-wrap"><span class="ppl-box"><input class="ppl" inputmode="numeric" title="몇 명이 먹었는지 (설정의 식대 기준과 가격으로 짐작해 넣어요)">명</span><input class="memo" placeholder="날짜·내용 (예: 9/28 1인 석식)"></div>' : '<input class="memo" placeholder="비우면 자동">'}</td>${proofCell}<td><button class="btn small del">✕</button></td>`;
@@ -80,7 +80,7 @@ function expRow(tbody, e={}, onchange){
   if(pay){ pay.value = e.pay || 'personal';
     // 법인카드면 '면세(부가세 불공제)' 체크: 항공권·주유비 등은 기본으로 켬. 개인카드는 공급가액만이라 해당 없음
     const nvBox = tr.querySelector('.novat'), nv = tr.querySelector('.nv');
-    const guess = () => sel.value === 'airfare' || (tr.dataset.kind ? (META.noVatKinds || []).includes(tr.dataset.kind) : new RegExp(META.noVat || '$^', 'i').test(memo.value));   // 종류를 알면 종류로, 모르면(직접 쓴 줄) 적요로 짐작
+    const guess = () => sel.value === 'airfare' || sel.value === 'entertainment' || (tr.dataset.kind ? (META.noVatKinds || []).includes(tr.dataset.kind) : new RegExp(META.noVat || '$^', 'i').test(memo.value));   // 종류를 알면 종류로, 모르면(직접 쓴 줄) 적요로 짐작
     nv.checked = e.noVat === true || e.noVat === false ? e.noVat : guess(); nv.dataset.auto = e.noVat === undefined ? '1' : '';
     const showNv = () => nvBox.classList.toggle('hidden', pay.value !== 'card');
     nv.onchange = () => { nv.dataset.auto = ''; onchange(); };
@@ -542,32 +542,39 @@ function confirmSubmit({ title, html, note, yes = '보내기 ✦' }){
     document.addEventListener('keydown', key);
   });
 }
-const itemName = k => (META.items[k] || k).replace('여비교통비(판)_', '');
+const itemName = k => (META.items[k] || k).split('_').pop();   // '여비교통비(판)_식대' → '식대', '접대비(판)_접대비(카드)' → '접대비(카드)'
 const MODE_KO = { car: '🚗 자차', transit: '🚆 대중교통', corporate: '🚐 법인차량', overseas: '✈️ 해외' };
 
-/** 보내기 전에 묻는 창 (출장 신청·보고서 같이 씀): ① 출장 구분 — projCat 이면 과제를 목록에서, etcCat 이면 내용을 적음 ② fund 면 자금과목, 아니면 동행자.
- *  고른 값 {category, project, fund | companions, companion_purpose}. 취소 = null */
-function askMeta(d, { cats, projCat, etcCat = '', fund = false }){
+/** 보내기 전에 묻는 창 (출장 신청·보고서 같이 씀): ① 출장 구분 — projCat 이면 과제를 목록에서, etcCat 이면 내용을 적음 ② fund 면 자금과목, 아니면 동행자 ③ ent 면 접대비.
+ *  고른 값 {category, project, fund | companions, companion_purpose, entertainment(원, 안 하면 null)}. 취소 = null */
+function askMeta(d, { cats, projCat, etcCat = '', fund = false, ent = false }){
   return new Promise(res => {
     const m = $('#preModal'); let cat = d.category || '', step = 1, comp = (d.companions || []).length ? 'with' : '', fd = d.fund || '';
+    $('#pm_ent_max').textContent = won(META.entMax);
+    const ents = (d.expenses || []).filter(e => e.item === 'entertainment'), last = ent ? 3 : 2;   // 이미 접대비 줄이 있으면(다시 누름) 그 금액으로
+    let en = ents.length ? 'yes' : ''; $('#pm_ent_amt').value = (ents.length ? ents.reduce((a, e) => a + e.amount, 0) : META.entMax).toLocaleString('ko-KR');
     $('#pm_cats').innerHTML = cats.map(c => `<button class="btn" type="button" data-cat="${escH(c)}">${escH(c)}</button>`).join('');
     $('#pm_etc').value = etcCat && d.category === etcCat ? d.project || '' : '';
     $('#pm_project_q').value = ''; fillProjects(META.config, d.category === projCat ? d.project || '' : ''); $('#pm_companions').value = (d.companions || []).join(', '); $('#pm_companion_purpose').value = d.companion_purpose || '';
     const draw = () => {
-      $('#pm_title').textContent = step === 1 ? '출장 구분을 골라 주세요' : fund ? '자금과목을 골라 주세요' : '동행자가 있나요?';
+      $('#pm_title').textContent = step === 1 ? '출장 구분을 골라 주세요' : step === 3 ? '접대비를 추가해드릴까요?' : fund ? '자금과목을 골라 주세요' : '동행자가 있나요?';
       $('#pm_cat').classList.toggle('hidden', step !== 1); $('#pm_comp').classList.toggle('hidden', step !== 2 || fund); $('#pm_fund').classList.toggle('hidden', step !== 2 || !fund);
+      $('#pm_ent').classList.toggle('hidden', step !== 3); $('#pmEntNo').classList.toggle('sel', en === 'no'); $('#pmEntYes').classList.toggle('sel', en === 'yes'); $('#pm_ent_rows').classList.toggle('hidden', en !== 'yes');
       $$('#pm_cats [data-cat]').forEach(b => b.classList.toggle('sel', b.dataset.cat === cat));
       $('#pm_proj_row').classList.toggle('hidden', cat !== projCat); $('#pm_etc_row').classList.toggle('hidden', !etcCat || cat !== etcCat);
       $('#pmAlone').classList.toggle('sel', comp === 'alone'); $('#pmWith').classList.toggle('sel', comp === 'with');
       $('#pm_comp_rows').classList.toggle('hidden', comp !== 'with');
       $$('#pm_fund [data-fund]').forEach(b => b.classList.toggle('sel', b.dataset.fund === fd));
-      $('#pmOk').textContent = step === 1 ? '다음' : '확인'; $('#pm_err').textContent = '';
+      $('#pmOk').textContent = step < last ? '다음' : '확인'; $('#pm_err').textContent = '';
     };
     $$('#pm_cats [data-cat]').forEach(b => b.onclick = () => { cat = b.dataset.cat; draw(); if(cat === etcCat) $('#pm_etc').focus(); if(cat !== projCat) return; $('#pm_project_q').focus();
       ensureProjects(() => fillProjects(META.config)); });
     $('#pmAlone').onclick = () => { comp = 'alone'; draw(); };
     $('#pmWith').onclick = () => { comp = 'with'; draw(); $('#pm_companions').focus(); };
     $$('#pm_fund [data-fund]').forEach(b => b.onclick = () => { fd = b.dataset.fund; draw(); });
+    $('#pmEntNo').onclick = () => { en = 'no'; draw(); };
+    $('#pmEntYes').onclick = () => { en = 'yes'; draw(); $('#pm_ent_amt').focus(); $('#pm_ent_amt').select(); };
+    $('#pm_ent_amt').oninput = e => { e.target.value = e.target.value ? num(e.target.value).toLocaleString('ko-KR') : ''; };   // 경비 표 금액 칸과 같게
     const close = v => { m.classList.toggle('on', false); document.removeEventListener('keydown', key); res(v); };
     const key = e => { if(e.key === 'Escape') close(null); else if(e.key === 'Enter' && !e.isComposing) $('#pmOk').click(); };
     $('#pmOk').onclick = () => {
@@ -584,7 +591,11 @@ function askMeta(d, { cats, projCat, etcCat = '', fund = false }){
       const names = comp === 'with' ? list($('#pm_companions').value) : [];
       if(comp === 'with' && !names.length) return ($('#pm_err').textContent = '동행자 이름을 넣어 주세요.');
       if(names.length && !$('#pm_companion_purpose').value.trim()) return ($('#pm_err').textContent = '동행목적을 넣어 주세요.');
-      close({ ...base, companions: names, companion_purpose: names.length ? $('#pm_companion_purpose').value.trim() : '' });
+      if(step < last){ step = 3; return draw(); }
+      if(ent && !en) return ($('#pm_err').textContent = '안 해요·추가할게요 중 하나를 골라 주세요.');
+      if(en === 'yes' && !$('#pm_ent_amt').value.trim()) return ($('#pm_err').textContent = '접대비 금액을 넣어 주세요 (0원이면 0).');   // 빈 칸 ≠ 0원
+      if(en === 'yes' && num($('#pm_ent_amt').value) > META.entMax) return ($('#pm_err').textContent = `접대비는 최대 ${won(META.entMax)}까지예요.`);
+      close({ ...base, companions: names, companion_purpose: names.length ? $('#pm_companion_purpose').value.trim() : '', ...(ent ? { entertainment: en === 'yes' ? num($('#pm_ent_amt').value) : null } : {}) });
     };
     $('#pmCancel').onclick = $('#pmX').onclick = () => close(null);
     document.addEventListener('keydown', key);
@@ -609,9 +620,14 @@ $('#btnApply').onclick = async () => {
   const noAmt = [...$$('#a_exp tbody tr')].filter(tr => !tr.querySelector('.amt').value.trim());   // 빈 칸 ≠ 0원
   if(noAmt.length){ noAmt.forEach(tr => tr.querySelector('.amt').classList.add('need')); $('#a_err').textContent = `금액이 빈 경비 ${noAmt.length}줄이 있어요. 금액을 넣거나 그 줄을 지워 주세요 (0원이면 0).`; return; }
   // 출장 구분(기본값 없음)·동행자는 보낼 때 묻는다 — 다른 빈 칸을 먼저 막은 뒤라 다시 누를 때 또 묻지 않게
-  const meta = await askMeta(data, { cats: ['일반', '연구과제'], projCat: '연구과제' }); if(!meta) return;
-  setRadio('a_category', meta.category); $('#a_project').value = meta.project; $('#a_companions').value = meta.companions.join(', '); $('#a_companion_purpose').value = meta.companion_purpose; refreshApply();
-  data = { ...data, ...meta };
+  const { entertainment, ...meta } = (await askMeta(data, { cats: ['일반', '연구과제'], projCat: '연구과제', ent: true })) || {}; if(!meta.category) return;
+  setRadio('a_category', meta.category); $('#a_project').value = meta.project; $('#a_companions').value = meta.companions.join(', '); $('#a_companion_purpose').value = meta.companion_purpose;
+  // 접대비: 창에서 고른 대로 경비 표의 접대비 줄을 한 줄로 맞춤 (다시 누르면 그 금액으로 물음, 안 해요면 지움)
+  { const tb = $('#a_exp tbody'), olds = [...tb.querySelectorAll('tr')].filter(tr => tr.querySelector('.item').value === 'entertainment'), memo = olds.length ? olds[0].querySelector('.memo').value : '';
+    olds.forEach(tr => tr.remove());
+    if(entertainment !== null){ expRow(tb, { item: 'entertainment', amount: entertainment, memo }, refreshApply); tb.lastElementChild.dataset.user = 'added'; } }
+  refreshApply();
+  data = { ...applyData(), ...meta };
   // 연구과제: 사업=그 과제로 품의 → 그 과제 참여연구원이어야 사업코드도움에 나오고 결재가 남 (경영지원부 2026-11-20)
   if(data.category === '연구과제' && !(await confirmSubmit({ title: '잠깐! 과제의 참여연구원이 맞으시죠?', yes: '네, 맞아요',
     html: `<div class="cf-title">${escH(data.project)}</div>

@@ -1198,3 +1198,18 @@ test('API 기록: 토큰·비밀번호 값은 지우고 주소별로 셈', () =>
   assert.equal(scrub('{"empCd":"123","oAuthToken":"abc","userPwd":"p\\"w","signKey":"k"}'), '{"empCd":"123","oAuthToken":"***","userPwd":"***","signKey":"***"}');
   assert.equal(summarize([{ url: '/a', menu: 'M1' }, { url: '/a', menu: 'M1' }, { url: '/b' }]), '/a [M1] ×2\n/b ×1');
 });
+
+test('접대비(카드) 줄: 코드 8130002, 법인카드 부가세 불공제', () => {
+  const a = R.parseApply({ reason: '고객 미팅', destination: '판교', dates: { start: '2026-12-03', end: '2026-12-03' }, transport: { mode: 'corporate' }, purpose: 'p',
+    expenses: [{ item: 'entertainment', amount: '200,000' }] });
+  assert.deepEqual([a.expenses[0].code, a.expenses[0].amount, a.expenses[0].memo], ['8130002', 200000, '출장 접대비(카드)']);
+  assert.equal(R.noVatOf({ item: 'entertainment', memo: '거래처 식사' }), true);
+});
+
+test('접대비 한도 20만원 (빈 칸 아님, 0원 허용)', () => {
+  const base = { reason: 'x', destination: 'y', dates: { start: '2026-12-03', end: '2026-12-03' }, transport: { mode: 'corporate' }, purpose: 'p' };
+  assert.equal(R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 200000 }] }).expenses[0].amount, 200000);
+  assert.equal(R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 0 }] }).expenses[0].amount, 0);
+  assert.throws(() => R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 200001 }] }), /최대 200,000원/);
+  assert.throws(() => R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 150000 }, { item: 'entertainment', amount: 60000 }] }), /최대/);
+});

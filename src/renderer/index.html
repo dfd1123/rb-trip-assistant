@@ -894,6 +894,13 @@ details.more summary{cursor:pointer;color:var(--muted);font-size:13px}
       </div>
     </div>
     <div id="pm_fund" class="hidden"><div class="pm-pick"><button class="btn" type="button" data-fund="일반경비">일반경비</button><button class="btn" type="button" data-fund="제조경비">제조경비</button></div></div>
+    <div id="pm_ent" class="hidden">
+      <div class="pm-pick"><button class="btn" type="button" id="pmEntNo">안 해요</button><button class="btn" type="button" id="pmEntYes">추가할게요</button></div>
+      <div id="pm_ent_rows" class="hidden" style="margin-top:12px">
+        <div class="row"><label>접대비 (원)</label><input id="pm_ent_amt" inputmode="numeric"></div>
+        <p class="sub" style="margin:6px 0 0">최대 <b id="pm_ent_max"></b>. 예산과목 접대비(카드)로 품의에 한 줄 넣어요.</p>
+      </div>
+    </div>
     <div class="err" id="pm_err"></div>
   </div>
   <div class="cf-foot"><button class="btn" type="button" id="pmCancel">취소</button><button class="btn primary glow" type="button" id="pmOk">다음</button></div></div></div>

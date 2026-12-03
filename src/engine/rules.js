@@ -28,7 +28,9 @@ const BUDGET_ITEMS = {
   overseas_per_diem: ['8120008', '여비교통비(판)_해외일비'],
   travel_etc: ['8120001', '여비교통비(판)_기타'],   // 해외 로밍(여행잡비)·여행자 보험
   vehicle: ['8220000', '차량유지비(판)'],   // 법인차량 주유·통행료·주차 (회계팀: 법인차량 비용은 차량유지비로 — 2026-10-15 결재의견)
+  entertainment: ['8130002', '접대비(판)_접대비(카드)'],   // 출장신청 때 [그룹웨어에 입력하기] 창에서 물어 넣음
 };
+const ENT_MAX = 200000;   // 출장신청 접대비 한도 (창의 기본 금액도 이 값)
 // 영수증 종류 (AI 가 영수증을 보고 고름 — 적요 글자로 짐작하지 않음). 차 비용이면 법인차량 출장에선 차량유지비, 주유·항공은 부가세 불공제
 const RECEIPT_KINDS = ['주유', '통행료', '주차', '세차', '택시', '버스', '기차', '항공', '숙박', '식사', '기타'];
 const CAR_KINDS = ['주유', '통행료', '주차', '세차'], NO_VAT_KINDS = ['주유', '항공'];
@@ -163,6 +165,8 @@ function parseApply(data) {
   if (start === end && startTime && endTime && endTime < startTime) throw new InputError('복귀 시각이 출발 시각보다 빠릅니다.');
   const reason = String(req(data, 'reason', where)).trim();
   const expenses = parseExpenses(data.expenses, 'expenses', reason);
+  const ent = expenses.filter(e => e.item === 'entertainment').reduce((s, e) => s + e.amount, 0);
+  if (ent > ENT_MAX) throw new InputError(`접대비는 최대 ${ENT_MAX.toLocaleString('ko-KR')}원까지예요 (지금 ${ent.toLocaleString('ko-KR')}원).`);
   const scope = data.scope === '해외' || mode === 'overseas' ? '해외' : '국내';
   let overseas = null;
   if (scope === '해외') {
@@ -309,7 +313,7 @@ function fundPlanDate(pay, { today = new Date(), usedOn = '' } = {}) {
 /** 채주 금액은 공급가액만 넣는다(부가세·총액은 그룹웨어가 계산). 과세(법인카드)면 합계에서 부가세(합계/11, 버림)를 뺀다 */
 // 부가세: 개인카드 = 공급가액만(부가세 없음). 법인카드 = 과세면 공급가액+부가세(합계/11, 버림), 면세·불공제(항공권·주유비 등)면 부가세 0
 const NO_VAT = /항공|주유|유류|기름|휘발유|경유|LPG|면세|불공제/i;   // 종류를 모를 때(사람이 직접 쓴 줄)만 적요 글자로 짐작 — 화면의 '면세' 칸에서 고칠 수 있음
-const noVatOf = e => (e.noVat === true || e.noVat === false) ? e.noVat : (e.item === 'airfare' || (e.kind ? NO_VAT_KINDS.includes(e.kind) : NO_VAT.test(String(e.memo || ''))));
+const noVatOf = e => (e.noVat === true || e.noVat === false) ? e.noVat : (e.item === 'airfare' || e.item === 'entertainment' || (e.kind ? NO_VAT_KINDS.includes(e.kind) : NO_VAT.test(String(e.memo || ''))));
 const vatAmount = (total, pay, noVat) => pay === 'card' && !noVat ? Math.floor(total / 11) : 0;
 const supplyAmount = (total, pay, noVat = false) => total - vatAmount(total, pay, noVat);
 /** 품의한 금액보다 많이 청구할 수 없다: 예산 줄 한도(limit) 안에서 앞 영수증부터 채우고 넘는 만큼 깎는다. 한도를 다 쓰면 나머지 줄은 뺀다
@@ -733,7 +737,7 @@ module.exports = {
   claimable,
   VISITOR_FORM, VISITOR_RECIPIENTS, VISITOR_AREAS, VISITOR_SHOOTS, VISITOR_LINES, visitorTitle, visitorUrgent, parseVisitor,
   NO_VAT, RECEIPT_KINDS, NO_VAT_KINDS, placeTokens, AMBIGUOUS_PLACES,
-  APPLY_FORM, REPORT_FORM, PURCHASE_FORM, parseTripPeriod, adoptRecord, DEFAULT_TIMES, withDefaultTimes,PURCHASE_PURPOSES, PURCHASE_PROJECTS, PURCHASE_RECIPIENTS, PROJECT_DETAIL_REQUIRED, purchaseTitle, parsePurchase, BUDGET_ITEMS, TRANSPORT_MODES, CORPORATE_CARS, APPLY_CATEGORIES, REPORT_CATEGORIES,
+  APPLY_FORM, REPORT_FORM, PURCHASE_FORM, ENT_MAX, parseTripPeriod, adoptRecord, DEFAULT_TIMES, withDefaultTimes,PURCHASE_PURPOSES, PURCHASE_PROJECTS, PURCHASE_RECIPIENTS, PROJECT_DETAIL_REQUIRED, purchaseTitle, parsePurchase, BUDGET_ITEMS, TRANSPORT_MODES, CORPORATE_CARS, APPLY_CATEGORIES, REPORT_CATEGORIES,
   InputError, ro, applyTitle, reportTitle, budgetMemo, parseCarText, parseTransitText, roundTrip,
   parseApply, parseReport, parseSettle, PUI_FORM, parsePui, AI_CONSENT, capTotal, dueRepeat, puiTitle, parseExpenses, transportExpense, fuelOnlyExpense, applyPrompt, reportPrompt, extractYaml,
   OVERSEAS_GRADES, OVERSEAS_RATES, OVERSEAS_RATES_EXEC, overseasGuess, overseasExpenses,

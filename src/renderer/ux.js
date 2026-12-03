@@ -130,7 +130,7 @@ function updateApply(){
   const days = start ? Math.round((new Date(`${end}T00:00:00`) - new Date(`${start}T00:00:00`)) / 864e5) + 1 : 0;
   $('#tkDays').textContent = days > 0 ? (days === 1 ? '당일' : `${days - 1}박 ${days}일`) : '';
   countTo($('#tkTotal'), totalNum);
-  const by = {}; exps.forEach(e => { const k = (META.items[e.item] || e.item).replace('여비교통비(판)_', ''); by[k] = (by[k] || 0) + e.amount; });
+  const by = {}; exps.forEach(e => { const k = (META.items[e.item] || e.item).split('_').pop(); by[k] = (by[k] || 0) + e.amount; });
   { const f = fareParts(); if(f.fare + f.margin) by['교통비'] = (by['교통비'] || 0) + f.fare + f.margin; }   // 합계와 같은 계산 (여유분 포함)
   $('#tkBreak').innerHTML = ''; Object.entries(by).filter(([, v]) => v).forEach(([k, v]) => { const sp = document.createElement('span'); sp.textContent = `${k} ${won(v)}`; $('#tkBreak').appendChild(sp); });
   if(!ovs && !mode){ const sp = document.createElement('span'); sp.className = 'need'; sp.textContent = '교통비 · 교통편 선택 필요'; $('#tkBreak').appendChild(sp); }   // 안 골랐으면 합계에 교통비가 빠져 있다는 표시
@@ -175,7 +175,7 @@ function updateReport(){
   $$('#rSteps .st').forEach((el, i) => { el.classList.toggle('done', st[i] || (i === 0 && (memo || written))); el.classList.toggle('now', i === now && !(i === 0 && (memo || written))); });
   $$('#rSteps .st-line').forEach((el, i) => el.classList.toggle('done', st[i] || (i === 0 && (memo || written))));
   // 정산 영수증
-  const by = {}; exps.forEach(e => { const k = (META.items[e.item] || e.item).replace('여비교통비(판)_', ''); const o = by[k] || (by[k] = { sum: 0, n: 0, proof: 0 }); o.sum += e.amount; o.n++; if((e.proofs || []).length) o.proof++; });
+  const by = {}; exps.forEach(e => { const k = (META.items[e.item] || e.item).split('_').pop(); const o = by[k] || (by[k] = { sum: 0, n: 0, proof: 0 }); o.sum += e.amount; o.n++; if((e.proofs || []).length) o.proof++; });
   const rows = $('#rcRows'); rows.innerHTML = '';
   if(!exps.length) rows.innerHTML = '<div class="rc-empty">아직 정산할 경비가 없어요<br>영수증을 넣으면 여기에 쌓여요</div>';
   Object.entries(by).forEach(([k, o]) => {

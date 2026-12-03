@@ -569,7 +569,7 @@ async function route(p, body = {}) {
   const cfg = store.config();
   switch (p) {
     case '/api/meta':
-      return { config: publicConfig(cfg), configured: store.hasConfig(), items: Object.fromEntries(Object.entries(R.BUDGET_ITEMS).map(([k, v]) => [k, v[1]])), noVat: R.NO_VAT.source, noVatKinds: R.NO_VAT_KINDS, purchase: { purposes: R.PURCHASE_PURPOSES, projects: R.PURCHASE_PROJECTS }, visitor: { areas: R.VISITOR_AREAS, shoots: R.VISITOR_SHOOTS, lines: R.VISITOR_LINES },
+      return { config: publicConfig(cfg), configured: store.hasConfig(), items: Object.fromEntries(Object.entries(R.BUDGET_ITEMS).map(([k, v]) => [k, v[1]])), entMax: R.ENT_MAX, noVat: R.NO_VAT.source, noVatKinds: R.NO_VAT_KINDS, purchase: { purposes: R.PURCHASE_PURPOSES, projects: R.PURCHASE_PROJECTS }, visitor: { areas: R.VISITOR_AREAS, shoots: R.VISITOR_SHOOTS, lines: R.VISITOR_LINES },
         version: app.getVersion(), dev: !app.isPackaged, providers: Object.fromEntries(Object.entries(AI.PROVIDERS).map(([k, v]) => [k, v])) };
     case '/api/config': {
       // 화면에서 바꿀 수 있는 설정만 (그룹웨어 주소·저장된 비밀번호 같은 건 화면에서 못 바꿈 — 바뀌면 자동 로그인이 엉뚱한 곳에 비밀번호를 넣을 수 있음)
