@@ -150,7 +150,7 @@
     "rpm": {
       "afterInstall": "build/linux/after-install.sh",
       "afterRemove": "build/linux/after-remove.sh",
-      "compression": "gz"
+      "compression": "bzip2"
     }
   },
   "homepage": "https://www.rainbow-robotics.com",
