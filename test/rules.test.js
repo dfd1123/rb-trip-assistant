@@ -157,7 +157,7 @@ test('AI 호출 형식 (Claude / OpenAI / Gemini)', async () => {
   } finally { global.fetch = orig; }
 });
 
-test('시각 기준 식대 (규정): 13시 이후 출발이면 중식 없음, 당일 7시 전 출발이면 조식, 20시 넘어 복귀하면 석식', () => {
+test('시각 기준 식대 (규정): 13시 이후 출발이면 중식 없음, 당일 7시 이전(정각 포함) 출발이면 조식, 20시 넘어 복귀하면 석식', () => {
   const c = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-22', startTime: '19:00', endTime: '15:00', reason: 'r' });
   assert.equal(c.summary, '10/20 저녁 · 10/21 아침·점심·저녁 · 10/22 아침·점심');
   assert.deepEqual(c.expenses.map(e => e.amount), [140000, 15000 + 38000 + 23000]);
@@ -167,6 +167,10 @@ test('시각 기준 식대 (규정): 13시 이후 출발이면 중식 없음, �
   assert.equal(one.summary, '10/20 점심');
   const early = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-20', startTime: '06:30', endTime: '20:00', reason: 'r' });
   assert.equal(early.summary, '10/20 아침·점심');                       // 20시 정각 복귀는 '초과' 아님
+  const at7 = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-20', startTime: '07:00', endTime: '18:00', reason: 'r' });
+  assert.equal(at7.summary, '10/20 아침·점심');                         // '7시 이전'은 7시 정각 포함
+  const after7 = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-20', startTime: '07:01', endTime: '18:00', reason: 'r' });
+  assert.equal(after7.summary, '10/20 점심');
   const late = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-20', startTime: '06:30', endTime: '20:30', reason: 'r' });
   assert.equal(late.summary, '10/20 아침·점심·저녁');
   const pm = Q.computeExpenses({ start: '2026-10-20', end: '2026-10-20', startTime: '13:30', endTime: '18:00', reason: 'r' });

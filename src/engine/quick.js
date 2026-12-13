@@ -238,7 +238,7 @@ function nightsDays(start, end) {
   return { days: d, nights: Math.max(0, d - 1) };
 }
 /** 날짜별 끼니 — 출장여비지급규정 별첨 1 (국내출장 지급기준표, 2026.05.12)
- *  당일 출장: 중식. 오전 7시 이전 출발이면 조식, 복귀가 20시를 넘으면 석식. 13시 이후 출발이면 중식 없음(본사 중식 제공)
+ *  당일 출장: 중식. 오전 7시 이전(7시 정각 포함) 출발이면 조식, 복귀가 20시를 넘으면 석식. 13시 이후 출발이면 중식 없음(본사 중식 제공)
  *  1박 이상: 첫날 중식·석식(13시 이후 출발이면 중식 없음) / 중간 날 조식·중식·석식 / 마지막 날 조식·중식(복귀가 20시를 넘으면 석식도)
  *  시각이 없으면 시각 조건 없이 위 기본만 */
 const RULE_T = { breakfastBefore: 7 * 60, lunchDepartLimit: 13 * 60, lunchReturnAfter: 12 * 60, dinnerReturnAfter: 20 * 60 };
@@ -251,7 +251,7 @@ function mealPlan({ start, end, startTime = '', endTime = '' }) {
     const d = addDays(new Date(start + 'T00:00:00'), i), first = i === 0, last = i === days - 1;
     const m = new Set();
     if (days === 1) {
-      if (dep !== null && dep < RULE_T.breakfastBefore) m.add('breakfast');
+      if (dep !== null && dep <= RULE_T.breakfastBefore) m.add('breakfast');
       if (!noLunchByDep && !(ret !== null && ret < RULE_T.lunchReturnAfter)) m.add('lunch');
       if (ret !== null && ret > RULE_T.dinnerReturnAfter) m.add('dinner');
     } else if (first) { if (!noLunchByDep) m.add('lunch'); m.add('dinner'); }
