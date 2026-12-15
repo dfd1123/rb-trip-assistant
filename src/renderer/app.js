@@ -1297,7 +1297,8 @@ function fillPurchase(d){
   // 예전 기록의 '정부과제' 구매는 구매의뢰서(과제) 로 (2026-12 양식 개정). 제목 앞은 연차를 적을 때 [과제명 0차] 로 바뀜
   if(!d.form && d.project === '정부과제') d = { ...d, form: 'project', ...splitPjName(d.project_etc), project: '', project_etc: '', vat_included: d.vat_included || null };   // 예전 '포함 안 함'은 고른 게 아니라 기본값이었을 수 있음
   setPuCur(d.currency); puPriceVat = !!(d.file && d.price_vat);   // 통화 먼저 (줄 금액 표시 자릿수가 통화를 따름)
-  setRadio('pu_form', d.form === 'project' ? 'project' : 'normal'); puFormToggle(); $('#pu_pj_name').value = d.project_name || ''; $('#pu_pj_year').value = d.project_year || ''; $('#pu_lump').checked = !!d.lump;
+  const pn = d.form === 'project' ? splitPjName(d.project_name) : { project_name: '', project_year: '' }, rawTag = d.form === 'project' && d.project_name ? `[${String(d.project_name).trim()} ${Number(d.project_year) || ''}차]` : '';
+  setRadio('pu_form', d.form === 'project' ? 'project' : 'normal'); puFormToggle(); $('#pu_pj_name').value = pn.project_name; $('#pu_pj_year').value = d.project_year || pn.project_year; $('#pu_lump').checked = !!d.lump;
   $$('input[name=pu_vat_sel]').forEach(r => r.checked = d.form === 'project' && d.vat_included != null && r.value === (d.vat_included ? 'incl' : 'excl'));
   puFile = d.file || ''; renderPoChip(); puLink = d.link && d.link.url ? d.link : null; renderUrlCard(); puSummary = Array.isArray(d.summary) ? d.summary : [];
   setRadio('pu_src', puLink ? 'url' : 'file'); puSrcToggle();
@@ -1305,14 +1306,16 @@ function fillPurchase(d){
   setRadio('pu_urgency', d.urgency || '일반'); setRadio('pu_sub', d.substitutable ? 'yes' : 'no'); $('#pu_vat').checked = !!d.vat_included;
   $('#pu_items tbody').innerHTML = ''; (d.items || []).forEach(puItemRow);
   const v = d.vendor || {}; $('#pu_vendor').value = v.name || ''; $('#pu_contact').value = v.contact || ''; $('#pu_phone').value = v.phone || ''; $('#pu_email').value = v.email || '';
-  $('#pu_title').value = puPj() && puPjTag() ? String(d.title || '').replace(/^\s*\[구매의뢰서[^\]]*\]\s*(.*?)(\s*구매 요청의 건)?\s*$/, (_, t, e) => `${puPjTag()} ${t}${e ? ' 구매의 건' : ''}`) : d.title || ''; $('#pu_reason').value = d.reason || '';   // 예전 양식 제목이면 새 꼴로
+  $('#pu_title').value = puPj() && puPjTag() ? String(d.title || '').replace(/^\s*\[구매의뢰서[^\]]*\]\s*(.*?)(\s*구매 요청의 건)?\s*$/, (_, t, e) => `${puPjTag()} ${t}${e ? ' 구매의 건' : ''}`).replace(rawTag && rawTag !== puPjTag() ? rawTag : puPjTag(), puPjTag()) : d.title || ''; $('#pu_reason').value = d.reason || '';   // 예전 양식 제목이면 새 꼴로
   puRender();
 }
 /** '휴머노이드 2차' → 과제명·연차 */
-function splitPjName(s){ const m = /^(.*\S)\s*(\d{1,2})\s*차(?:년도)?$/.exec(String(s || '').trim()); return { project_name: m ? m[1] : String(s || '').trim(), project_year: m ? m[2] : '' }; }
+const pjClean = s => String(s || '').trim().replace(/^\[정\]\s*/, '');   // 예산 부서 이름의 [정](정부과제 표시)은 과제명이 아님
+function splitPjName(s){ const t = pjClean(s), m = /^(.*[^\s_])[\s_]*(\d{1,2})\s*차(?:년도)?$/.exec(t); return { project_name: m ? m[1] : t, project_year: m ? m[2] : '' }; }
 function puFormToggle(){ const pj = puPj(); $('#tab-purchase').classList.toggle('pj', pj);
   $('#pu_title').placeholder = pj ? '자동 작성하면 채워져요 — [과제명 0차] 무엇을 구매의 건' : '자동 작성하면 채워져요 — [구매의뢰서 - 프로젝트] 무엇을 구매 요청의 건';
-  if(pj) $('#pu_pj_list').innerHTML = projectNames(META.config).map(n => `<option value="${escH(n)}"></option>`).join(''); }
+  if(pj){ const all = projectNames(META.config), gov = all.filter(n => /^\s*\[정\]/.test(n));   // 후보는 예산 부서 중 정부과제([정]…)만, [정] 표시는 떼고 (없으면 전부)
+    $('#pu_pj_list').innerHTML = (gov.length ? gov : all).map(n => `<option value="${escH(pjClean(n))}"></option>`).join(''); } }
 const DETAIL_REQ = ['기타'];   // 세부 프로젝트명 필수
 function puTag(){ return puPj() ? puPjTag().slice(1, -1) || $('#pu_pj_name').value.trim() : $('#pu_project_etc').value.trim() || $('#pu_project').value; }   // 제목: 세부 프로젝트명이 있으면 그것
 let puDesc = '';   // AI 가 쓴 제목 설명. 제목을 직접 고치면 그대로 둔다
@@ -1352,12 +1355,14 @@ function puRender(){
   ], '#btnPurchase', '그룹웨어에 입력하기');
   try { localStorage.pu_draft = JSON.stringify({ ...d, desc: puDesc, manual: !!$('#pu_title').dataset.manual }); } catch(e){ /* 저장 공간 없음 */ }   // 제목 설명·직접 고침 여부도 (다시 켜면 메모로 제목을 다시 만들었음)
 }
+const PJ_HEAD = /^\s*\[(?:[^\[\]]|\[[^\]]*\])*\]\s*/;   // 제목 앞 [ … ] (안에 [정] 이 들어 있어도 통째로)
 const pjTitleOk = d => { const t = puPjTag().replace(/\s/g, ''); return !!t && d.title.replace(/\s/g, '').startsWith(t); };
 // 과제명·연차: '휴머노이드 2차' 로 적으면 나눠 담고, 직접 고친 제목이면 앞의 [ ] 만 새 과제명으로
 ['#pu_pj_name', '#pu_pj_year'].forEach(id => { $(id).addEventListener('input', puRender); $(id).addEventListener('change', () => {
-  const s = splitPjName($('#pu_pj_name').value); if(s.project_year){ $('#pu_pj_name').value = s.project_name; if(id === '#pu_pj_name' || !$('#pu_pj_year').value.trim()) $('#pu_pj_year').value = s.project_year; }   // 방금 적은 쪽이 우선
+  const s = splitPjName($('#pu_pj_name').value); if(!s.project_year && s.project_name !== $('#pu_pj_name').value.trim()) $('#pu_pj_name').value = s.project_name;
+  if(s.project_year){ $('#pu_pj_name').value = s.project_name; if(id === '#pu_pj_name' || !$('#pu_pj_year').value.trim()) $('#pu_pj_year').value = s.project_year; }   // 방금 적은 쪽이 우선
   if($('#pu_title').dataset.manual && puPjTag()){ const t = $('#pu_title').value, old = /^\s*\[구매의뢰서/.test(t);   // 예전 양식 제목([구매의뢰서 - …] … 구매 요청의 건)은 끝도 새 꼴로
-    $('#pu_title').value = `${puPjTag()} ${t.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*구매 요청의 건\s*$/, m => old ? ' 구매의 건' : m)}`; }
+    $('#pu_title').value = `${puPjTag()} ${t.replace(PJ_HEAD, '').replace(/\s*구매 요청의 건\s*$/, m => old ? ' 구매의 건' : m)}`; }
   puRender(); }); });
 $('#pu_lump').addEventListener('change', puRender); $$('input[name=pu_vat_sel]').forEach(r => r.addEventListener('change', () => { if(radio('pu_vat_sel') !== 'incl') puPriceVat = false; puRender(); }));
 $('#pu_vat').addEventListener('change', () => { if(!$('#pu_vat').checked) puPriceVat = false; });   // (다시 그리기는 아래 공통 등록에서)
@@ -1410,8 +1415,10 @@ function readPo(next){
 /** 줄 금액이 부가세 포함가인지: 온라인 판매가(VAT 별도 쇼핑몰 제외)·'부가세 포함'이라고 적힌 견적서. 외화는 아님 (해외 가격에서 국내 부가세를 떼지 않음) */
 function puOnlineVatIn(){ return puCur() === 'KRW' && (radio('pu_src') === 'url' ? !(puLink && puLink.priceVat === 'excl') : puPriceVat); }
 function puSrcToggle(){ const url = radio('pu_src') === 'url'; $('#po_drop').classList.toggle('hidden', url); $('#pu_urlbox').classList.toggle('hidden', !url);
+  $('#pu_src_link').textContent = url ? '📄 발주서·견적서 파일로 작성 ›' : '🔗 발주서 없이 제품 페이지 주소로 작성 ›';
   $('#pu_hero_t').textContent = url ? '제품 주소 넣고, 한 줄 쓰면 구매의뢰서 끝' : '발주서 올리고, 한 줄 쓰면 구매의뢰서 끝';
   $('#pu_hero_s').textContent = url ? '제품 페이지 주소를 넣으면 화면을 캡처하고 품목·가격·판매처 정보를 읽어 채워요. 무엇에 쓰려고 사는지 한 줄 쓰면 제목·사유를 써 드려요.' : '발주서·견적서를 올리면 거래처·품목·금액을 읽어 채워요. 무엇에 쓰려고 사는지 한 줄 쓰면 제목·사유를 써 드려요.'; }
+$('#pu_src_link').onclick = e => { e.preventDefault(); const r = document.querySelector(`input[name=pu_src][value=${radio('pu_src') === 'url' ? 'file' : 'url'}]`); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); };   // 탭 대신 링크로 바꿈
 $$('input[name=pu_src]').forEach(r => r.addEventListener('change', async () => {
   // 발주서 파일 ↔ 제품 페이지: 둘은 다른 구매라 바꾸면 새로 작성 (입력한 게 있으면 묻고)
   const url = radio('pu_src') === 'url', d = purchaseData();

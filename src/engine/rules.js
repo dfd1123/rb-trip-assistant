@@ -665,8 +665,9 @@ function splitVat(rows, priceVat, k = 1, auto = true) {
 }
 /** 구매의뢰서(과제) 만의 칸: 과제명·연차·부가세 여부(필수), 줄 부가세, 대표 품목 외 ○건 */
 function parseProjectPurchase(data, rows, priceVat, cur) {
-  let name = String(data.project_name || '').trim(), year = String(data.project_year ?? '').trim().replace(/\s*차(년도)?$/, '');
-  const m = /^(.*\S)\s*(\d{1,2})\s*차(?:년도)?$/.exec(name);   // '휴머노이드 2차' 처럼 과제명에 연차까지 적은 경우
+  // 예산 부서 이름을 그대로 고른 경우: '[정] 민군응용개발4차'·'[정]소방로봇_3차' 의 [정](정부과제 표시)·밑줄은 과제명이 아님 (제목이 [[정] 민군응용개발 4차] 가 됐음)
+  let name = String(data.project_name || '').trim().replace(/^\[정\]\s*/, ''), year = String(data.project_year ?? '').trim().replace(/\s*차(년도)?$/, '');
+  const m = /^(.*[^\s_])[\s_]*(\d{1,2})\s*차(?:년도)?$/.exec(name);   // '휴머노이드 2차' 처럼 과제명에 연차까지 적은 경우
   if (m && year && Number(year) !== Number(m[2])) throw new InputError(`과제명의 ${m[2]}차와 연차 ${year}차가 달라요.`);
   if (m) { name = m[1]; year = m[2]; }
   if (!name) throw new InputError('과제명을 적어 주세요.');

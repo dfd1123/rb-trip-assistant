@@ -358,6 +358,8 @@ details.more summary{cursor:pointer;color:var(--muted);font-size:13px}
 .cf-ok{color:var(--ok);font-weight:700}.cf-no{color:var(--warn);font-weight:700}
 .cf-foot{display:flex;align-items:center;gap:8px;padding:12px 22px 18px;border-top:1px solid var(--line)}.cf-foot .btn{height:40px;padding:0 18px;flex:none}.cf-note{flex:1;font-size:12px;color:var(--muted)}
 
+.pu-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 12px}.pu-pick-l{font-size:13px;font-weight:600;color:var(--muted)}.pu-pick .seg label{padding:5px 14px;font-size:13.5px;background:#fff}.pu-pick .sub{margin:0}
+.pu-src-link{display:block;width:fit-content;margin:-6px 0 12px}
 .scope{display:inline-flex;gap:6px;margin:2px 0 10px;padding:4px;border-radius:12px;background:rgba(27,79,143,.06)}
 .scope label{cursor:pointer}.scope input{display:none}
 .scope span{display:inline-block;padding:7px 14px;border-radius:9px;font-size:13.5px;font-weight:600;color:var(--muted);transition:all .2s}
@@ -650,13 +652,13 @@ details.more summary{cursor:pointer;color:var(--muted);font-size:13px}
 <div class="card quick hero">
   <div class="h2row"><h2><span class="spark">✦</span> <span id="pu_hero_t">발주서 올리고, 한 줄 쓰면 구매의뢰서 끝</span></h2><span class="inline" style="gap:6px"><button class="btn small" data-guide="purchase" title="이 화면 쓰는 법을 처음부터 다시 보여 줘요">❓ 가이드</button><button class="btn small" id="btnNewPurchase" title="입력 중인 내용을 모두 비움">새로 작성</button></span></div>
   <p class="sub" id="pu_hero_s">발주서·견적서를 올리면 거래처·품목·금액을 읽어 채워요. 무엇에 쓰려고 사는지 한 줄 쓰면 제목·사유를 써 드려요.</p>
-  <div class="scope" id="pu_form_seg"><label><input type="radio" name="pu_form" value="normal" checked><span>🛒 일반 구매</span></label><label><input type="radio" name="pu_form" value="project"><span>🔬 과제 구매</span></label></div>
-  <p class="sub pj-only">국가연구개발과제 구매는 「구매의뢰서(과제)」 양식으로 올려요.</p>
-  <div class="scope" id="pu_src_seg"><label><input type="radio" name="pu_src" value="file" checked><span>📄 발주서 파일</span></label><label><input type="radio" name="pu_src" value="url"><span>🔗 제품 페이지 주소</span></label></div>
+  <div class="pu-pick"><span class="pu-pick-l">결재 양식</span><div class="seg" id="pu_form_seg"><label><input type="radio" name="pu_form" value="normal" checked>일반 구매</label><label><input type="radio" name="pu_form" value="project">과제 구매</label></div><span class="sub pj-only">국가연구개발과제 · 「구매의뢰서(과제)」 양식으로 올려요</span></div>
+  <div class="hidden" id="pu_src_seg"><input type="radio" name="pu_src" value="file" checked><input type="radio" name="pu_src" value="url"></div><!-- 발주서 파일 ↔ 제품 페이지: 아래 링크(#pu_src_link)로 바꿈 (탭이 세 겹이라 헷갈렸음) -->
   <div id="po_drop" class="drop"><div class="empty"><b>① 발주서를 여기에 끌어다 놓기</b><span>PDF · 워드(.docx) · 엑셀(.xlsx) · 이미지 1개</span><button class="btn small" id="btnPoPick" type="button">파일 고르기</button></div>
     <div class="pofile hidden" id="po_card"><span class="ico" id="po_ico">📄</span><div class="meta"><b id="po_name"></b><small id="po_info"></small></div><span class="acts"><button class="btn small" id="btnPoChange" type="button">바꾸기</button><button class="btn small" id="btnPoClear" type="button" title="발주서 빼기">✕</button></span></div></div>
   <div id="pu_urlbox" class="hidden"><div class="qrow"><input id="pu_url" placeholder="① 제품 페이지 주소 (예: https://www.rfmart.co.kr/...) — [✦ 자동 작성]을 누르면 읽어요" autocomplete="off"></div>
     <div class="pofile hidden" id="url_card" style="margin:8px 0 2px"><img id="url_thumb" class="thumb" alt=""><div class="meta"><b id="url_name"></b><small id="url_info"></small></div><span class="acts"><button class="btn small" id="btnUrlClear" type="button" title="빼기">✕</button></span></div></div>
+  <a href="#" class="pre-skip pu-src-link" id="pu_src_link">🔗 발주서 없이 제품 페이지 주소로 작성 ›</a>
   <div class="qrow cmd"><textarea id="pu_memo" data-examples="양팔로봇 시험 장비 제어용 모션 컨트롤러, 디스플레이 2차 과제에 씀|KAI 납품 로봇 정비용 감속기 교체 부품|모바일로봇 배터리 팩 소모품, 생산 운영" placeholder="② 예: 양팔로봇 시험 장비 제어용 모션 컨트롤러, 디스플레이 2차 과제에 씀"></textarea>
     <button class="btn primary glow" id="btnPuDraft">✦ 자동 작성</button></div>
   <div class="qstatus" id="pu_status"></div>

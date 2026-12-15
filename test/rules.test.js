@@ -533,6 +533,13 @@ test('구매 외화: 소수점·통화 단위 그대로, 원화로 안 바뀜 (A
   const web = R.parsePurchase({ ...PJ, currency: 'USD', vat_included: false, file: '', link: { url: 'https://shop.example/x' }, items });
   assert.deepEqual([web.price_vat, web.supply], [false, 4380]);   // 해외 쇼핑몰 가격에서 국내 부가세를 떼지 않음
 });
+test('과제명: 예산 부서 이름의 [정] 표시·밑줄은 과제명이 아님 ("[정] 민군응용개발4차" 를 골라 제목이 [[정] 민군응용개발 4차] 가 됐음 — 2026-12-13)', () => {
+  const t = d => R.parsePurchase({ ...PJ, ...d }).title.split(']').slice(0, -1).join(']') + ']';
+  assert.equal(t({ project_name: '[정] 민군응용개발', project_year: '4' }), '[민군응용개발 4차]');
+  assert.equal(t({ project_name: '[정]휴머노이드2차', project_year: '' }), '[휴머노이드 2차]');
+  assert.equal(t({ project_name: '[정]소방로봇_3차', project_year: '' }), '[소방로봇 3차]');
+  assert.equal(t({ project_name: '[정] 민군 시험개발 1차', project_year: '1' }), '[민군 시험개발 1차]');
+});
 test('발주서 읽기: 통화·소수점과 부가세 표시(포함·별도·표시 없음)를 그대로', async () => {
   const AI = require('../src/engine/ai'), real = global.fetch;
   const read = async j => { global.fetch = async () => { const b = { content: [{ type: 'text', text: JSON.stringify({ vendor: { name: 'v' }, ...j }) }] }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; };
