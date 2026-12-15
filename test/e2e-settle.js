@@ -202,6 +202,11 @@ app.whenReady().then(async () => {
       mock.setSettle(st10);
       await assert.rejects(() => runner.runReport(env, report(exp1)), /승인완료돼야/);
       assert.equal(mock.getSettle().approve[0].resolutions.length, 0, '결의를 만들면 안 됨');
+      // 품의에 없는 예산과목 경비: 채주를 넣기 전에 멈춤 (2026-12-15 김명선: 5줄 다 넣은 뒤에야 알렸음)
+      mock.setSettle(STATE());
+      const errX = await runner.runReport(env, report([...exp1, E('travel_etc', 4000, '10/19 주차', '2026-10-19', '', 0, '1_주차.png')])).then(() => null, e => e);
+      assert.equal(mock.getSettle().approve[0].resolutions.flatMap(r => (r.budgets || []).flatMap(b => (b.payees || []).filter(p => p.거래처명))).length, 0, '채주를 넣기 전에 멈춰야 함: ' + (errX && errX.message));
+      assert.match(String(errX && errX.message), /여비교통비\(판\)_기타 4,000원.*바꾸거나 빼고/, '어느 경비인지와 할 일을 알려야 함');
       mock.setSettle(STATE()); asked.length = 0;
       await runner.runReport(env, report([]));
       const s10 = mock.getSettle(), rs = s10.approve[0].resolutions;

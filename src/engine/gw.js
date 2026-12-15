@@ -1395,6 +1395,9 @@ class Amaranth {
     const failed = [];   // 저장 확인이 안 된 채주 줄
     const { plan, left } = planPayees(budgets, lines);   // 같은 예산과목 영수증 여러 장 = 그 예산 줄 아래 채주 여러 줄 (식대 4일치 등)
     for (const pb of plan) pb.index = rowIdx[pb.index];
+    // 품의에 없는 예산과목 경비는 채주를 넣기 전에 멈춘다. 다 넣은 뒤 알리면 사람도 그 과목 줄이 없어 못 넣는다
+    const stray = left.filter(l => Number(l.amount) > 0);
+    if (stray.length) throw new InputError(`신청 품의에 없는 예산과목 경비가 있어요: ${stray.map(l => `${l.label || l.memo} ${Number(l.amount).toLocaleString('ko-KR')}원`).join(', ')}. 이 품의의 예산과목은 ${[...new Set(budgets.map(b => b['예산과목']))].join(', ')} 예요. 그 경비의 예산과목을 이 중 하나로 바꾸거나 빼고 다시 해 주세요.`);
     lines.filter(l => Number(l.amount) === 0).forEach(l => this.log(`${l.memo || l.label}: 0원이라 채주로는 안 넣어요`));
     for (const pb of plan) {
       if (pb.missed.length) failed.push(`${pb.label}: 날짜가 품의 줄과 달라 못 넣은 영수증 ${pb.missed.join(', ')}`);   // 말없이 빼고 환원·전송하면 그 돈을 못 받음
@@ -1439,8 +1442,6 @@ class Amaranth {
       this.log(`저장 확인 ${pb.label}: 직접 넣은 채주 ${n}줄`);
       if (!n) failed.push(`${pb.label} (직접 넣을 채주가 없음)`);
     }
-    if (left.some(l => Number(l.amount) > 0)) failed.push(`품의에 없는 예산과목 경비 ${left.filter(l => Number(l.amount) > 0).length}건`);   // 사람이 직접 처리할 때까지 자동 [환원]·[전송] 안 함
-    if (left.length) await ui.assist(`신청 품의에 없는 예산과목이라 못 넣은 경비가 있어요: ${left.map(l => `${l.label || l.memo} ${Number(l.supply ?? l.amount).toLocaleString('ko-KR')}원`).join(', ')}. 그룹웨어에서 직접 처리해 주세요.`);
 
     // 3) [환원]: 신청액과 실제 사용액 차이를 - 로. 채주가 다 안 들어갔으면 누르지 않는다 (빈 채로 누르면 품의 전액이 환원됨)
     if (failed.length) {
