@@ -221,6 +221,7 @@ class Job {
   info(msg) {
     if (this.cancelled) throw new Cancelled();
     this.logs.push(...String(msg).split('\n'));
+    if (this.rec) this.rec.mark(msg);   // API 기록에 단계 표시
     if (!app.isPackaged) { try { const d = path.join(__dirname, '..', 'debug'); require('fs').mkdirSync(d, { recursive: true }); require('fs').appendFileSync(path.join(d, 'job.log'), `${new Date().toISOString()} [${this.kind}] ${msg}\n`); } catch (e) { /* 개발용 기록 */ } }   // 개발 중엔 작업 기록을 파일로도 (원인 찾기용)
   }
   _ask(type, text, def) {
@@ -275,6 +276,7 @@ async function startJobNow(kind, fn, title) {
   }
   const j = job = new Job(kind, title);
   const rec = API_REC_JOBS.has(kind) ? (apiRec = require('./engine/apirec').start()) : null;
+  j.rec = rec;
   if (rec) { if (gwWin && !gwWin.isDestroyed()) rec.hook(gwWin.webContents); gwPopups.forEach(w => rec.hook(w.webContents)); }
   if (!bg && gwShown) { gwShown = false; park(gwWin); }   // 사람이 새 작업을 시키면 보던 작업 창은 숨김. 팝업(전 작업의 결재 작성 창 등)은 사람이 마저 쓰는 중일 수 있어 그대로
   const env = { dev: !app.isPackaged /* 개발 중에만 화면 구조 진단 (배포본은 사람 품의를 건드리면 안 됨) */, debugDir: app.isPackaged ? path.join(app.getPath('userData'), 'debug') : path.join(__dirname, '..', 'debug'), cfg: store.config(), store, ui: j, log: m => j.info(m), naverKeys: naverKeys(), fetch: net.fetch, gwWindow: () => gwWindow(false), showGw, makeNaverWindow, creds: gwCreds };
@@ -283,7 +285,7 @@ async function startJobNow(kind, fn, title) {
     catch (e) { j.error = e instanceof R.InputError ? `입력 오류: ${e.message}` : e.message; j.state = j.cancelled ? 'cancelled' : 'error';
       if (j.state === 'error' && !(e instanceof R.InputError)) reportJob(j, 'error', e.stack || e.message); }   // 입력 검증 오류는 사람 실수라 안 보냄
     finally { if (j.state !== 'done' && mainWin && !mainWin.isDestroyed()) mainWin.focus();   // 성공 시엔 작성 팝업이 앞
-      if (rec) { if (apiRec === rec) apiRec = null; rec.stop().then(l => reportApi(j, l)); } }
+      if (rec) { if (apiRec === rec) apiRec = null; rec.stop().then(() => reportApi(j, rec)); } }
   })();
   return { ok: true, id: j.id };
 }
@@ -310,12 +312,15 @@ async function captureWindows() {
 // 그룹웨어 API 수집: 결재 문서를 쓰는 작업 동안 그룹웨어 창의 요청·응답을 모아 슬랙으로 (화면 입력을 API 로 옮기려고). ponytail: 임시 — 다 찾으면 지움
 let apiRec = null;
 const API_REC_JOBS = new Set(['apply', 'report', 'settle', 'pui', 'purchase', 'visitor', 'gw-delete', 'trip-delete']);
-async function reportApi(j, list) {
+async function reportApi(j, rec) {
   try {
-    const { token, channel } = slackKeys(); if (!token || !channel || !list.length) return;
-    const cfg = store.config(), { summarize } = require('./engine/apirec');
-    const text = `🔎 API 기록 · ${j.title} (${j.kind}) · ${j.state} · 요청 ${list.length}건\n${cfg.name || '(이름 없음)'} · v${app.getVersion()} · ${process.platform} ${process.arch}\n` + '```' + summarize(list).slice(0, 3500) + '```';
-    await require('./engine/errreport').sendReport({ token, channel, fetch: net.fetch, text, files: [{ name: `api-${j.kind}.json`, data: JSON.stringify(list, null, 1) }] });
+    const list = rec.list, { token, channel } = slackKeys(); if (!token || !channel || !list.length) return;
+    const cfg = store.config(), { summarize, failed } = require('./engine/apirec');
+    const seconds = Math.round((Date.now() - j.startedAt) / 1000), bad = list.filter(failed).length, d = new Date(j.startedAt), z = n => String(n).padStart(2, '0');
+    const text = `🔎 API 기록 · ${j.title} (${j.kind}) · ${j.state} · 요청 ${list.length}건${bad ? ` (실패 ${bad})` : ''} · ${seconds}초\n${cfg.name || '(이름 없음)'} · v${app.getVersion()} · ${process.platform} ${process.arch}\n` + '```' + summarize(list).slice(0, 3500) + '```';
+    const meta = { kind: j.kind, title: j.title, state: j.state, error: j.error, who: cfg.name || '', version: app.getVersion(), platform: `${process.platform} ${process.arch}`, startedAt: d.toISOString(), seconds };
+    // 파일 이름에 시각: 같은 이름으로 여러 개 받으면 어느 작업 것인지 헷갈렸음
+    await require('./engine/errreport').sendReport({ token, channel, fetch: net.fetch, text, files: [{ name: `api-${j.kind}-${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.json`, data: JSON.stringify({ meta, steps: rec.marks, calls: list }, null, 1) }] });
   } catch (e) { console.log('[report] API 기록 보내기 실패:', e.message); }
 }
 /** kind: 'error'(작업 실패) | 'stuck'(사람에게 넘김). 같은 작업에서 같은 내용은 한 번만 */

@@ -1283,6 +1283,7 @@ test('API 기록: 토큰·비밀번호 값은 지우고 주소별로 셈', () =>
   const { scrub, summarize } = require('../src/engine/apirec');
   assert.equal(scrub('{"empCd":"123","oAuthToken":"abc","userPwd":"p\\"w","signKey":"k"}'), '{"empCd":"123","oAuthToken":"***","userPwd":"***","signKey":"***"}');
   assert.equal(summarize([{ url: '/a', menu: 'M1' }, { url: '/a', menu: 'M1' }, { url: '/b' }]), '/a [M1] ×2\n/b ×1');
+  assert.equal(summarize([{ method: 'POST', url: '/a', res: '{"resultCode":0}' }, { method: 'POST', url: '/a', res: '{"resultCode":"BUDGET_OVER"}' }, { method: 'GET', url: '/c', status: 500 }]), '/a ×2 (실패 1)\nGET /c ×1 (실패 1)');
 });
 
 test('접대비(카드) 줄: 코드 8130002, 법인카드 부가세 불공제', () => {
