@@ -40,20 +40,22 @@ async function runFare(env, { mode, to, from, place = null, fuelOnly = false }) 
   return r;
 }
 
-/** 구매의뢰서: 품의 입력 없이 결재작성 › 구매의뢰서 양식을 열어 본문을 채우고 발주서를 첨부한다. [보관]·[상신]은 사람이 */
+/** 구매의뢰서·구매의뢰서(과제): 품의 입력 없이 결재작성 › 양식을 열어 본문을 채우고 발주서를 첨부한다. [보관]·[상신]은 사람이 */
 async function runPurchase(env, data) {
   const { cfg, ui, log } = env;
   const pu = R.parsePurchase(data);
-  log(`[구매의뢰서] ${pu.title}`);
+  const project = pu.form === 'project', form = project ? R.PROJECT_PURCHASE_FORM : R.PURCHASE_FORM;
+  log(`[${form}] ${pu.title}`);
   const gw = new Amaranth({ win: env.gwWindow(), baseUrl: cfg.baseUrl, ui, log, debugDir: env.debugDir, creds: env.creds });
   await gw.ensureLogin();
   await gw.closeOldPopups();   // 앞 작성 창을 닫을지 먼저 묻기 (품의를 만든 뒤 물으면 [아니오]에 만든 품의가 지워짐)
-  const popup = await gw.openForm(R.PURCHASE_FORM);
+  const popup = await gw.openForm(form);
   const fs = require('fs');
   const shotDataUrl = pu.link && pu.link.shot && fs.existsSync(pu.link.shot) ? `data:image/png;base64,${fs.readFileSync(pu.link.shot).toString('base64')}` : '';   // 페이지 캡처는 본문에 그림으로도, 첨부로도
-  await gw.fillAndKeep(popup, { title: pu.title, probe: '구매목적', payload: purchasePayload(pu, { shotDataUrl }), attachments: [pu.file, shotDataUrl && pu.link.shot].filter(Boolean), save: false,   /* 캡처 파일이 지워졌으면(예전 기록 다시 불러오기) 첨부에서 빼야 파일 넣기가 안 막힘 */
-    beforeShow: () => gw.addRecipients(popup, R.PURCHASE_RECIPIENTS, { withDept: true }) });   // 수신및참조까지 다 넣고 나서 창을 띄움
-  env.store.addPurchase({ title: pu.title, created: new Date().toISOString(), data, total: pu.total, vendor: pu.vendor.name, items: pu.items.length });   // 다시 불러오기·목록용
+  await gw.fillAndKeep(popup, { title: pu.title, probe: project ? '구매 상세 사유' : '구매목적', payload: purchasePayload(pu, { shotDataUrl }), attachments: [pu.file, shotDataUrl && pu.link.shot].filter(Boolean), save: false,   /* 캡처 파일이 지워졌으면(예전 기록 다시 불러오기) 첨부에서 빼야 파일 넣기가 안 막힘 */
+    beforeShow: project ? null : () => gw.addRecipients(popup, R.PURCHASE_RECIPIENTS, { withDept: true }) });   // 수신및참조까지 다 넣고 나서 창을 띄움. 과제 양식은 합의·수신및참조·시행자가 자동 지정
+  if (project) log('합의·수신및참조·시행자는 양식이 자동으로 넣어요. 작성 창에서 맞는지 확인해 주세요.');
+  env.store.addPurchase({ title: pu.title, created: new Date().toISOString(), data, total: pu.total, currency: pu.currency, vendor: pu.vendor.name, items: pu.items.length });   // 다시 불러오기·목록용
   return { title: pu.title };
 }
 
@@ -95,13 +97,13 @@ async function runVisitorList(env, { from = '', to = '' } = {}) {
 }
 
 const localDay = iso => { const d = new Date(iso); return isNaN(d) ? String(iso || '').slice(0, 10) : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };   // created 는 UTC — 한국 오전 9시 전 기록이 전날로 보였음
-/** 신청한 구매의뢰 목록: 그룹웨어 결재 문서(양식 '구매의뢰서') + 이 PC 기록(아직 상신 안 한 것) */
+/** 신청한 구매의뢰 목록: 그룹웨어 결재 문서(양식 '구매의뢰서'·'구매의뢰서(과제)') + 이 PC 기록(아직 상신 안 한 것) */
 async function runPurchaseList(env, { from = '', to = '' } = {}) {
   const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
   const r = listRange(from, to);
   const nz = x => String(x || '').replace(/\s/g, ''), dn = x => String(x || '').replace(/\D/g, '').slice(0, 8);   // 날짜는 숫자 8자로 비교 (그룹웨어 날짜 꼴이 달라도)
   let docs = [];
-  try { docs = (await gw.apiApprovalDocs(r.from.replace(/-/g, ''), r.to.replace(/-/g, ''))).filter(d => d.form === R.PURCHASE_FORM); }
+  try { docs = (await gw.apiApprovalDocs(r.from.replace(/-/g, ''), r.to.replace(/-/g, ''))).filter(d => [R.PURCHASE_FORM, R.PROJECT_PURCHASE_FORM].includes(nz(d.form))); }
   catch (e) { env.log(`(결재 문서 목록 못 읽음: ${String(e.message).slice(0, 120)})`); }
   let mine = []; try { mine = env.store.purchases(); } catch (e) { env.log(`(${e.message})`); }
   // 결재 문서 ↔ 이 PC 기록: 전에 맞춘 문서번호가 있으면 그것, 없으면 같은 제목이면서 문서 날짜 이전에 만든 기록 중 가장 최근 것 (한 기록은 한 문서에만)

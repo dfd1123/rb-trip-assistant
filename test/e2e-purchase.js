@@ -51,6 +51,40 @@ app.whenReady().then(async () => {
     assert.equal(store.purchases().length, 1);
     console.log('E2E 구매의뢰 작성 창 OK');
 
+    // ---- 구매의뢰서(과제): 새 양식을 열고, 수신및참조·시행자는 양식이 자동 지정하므로 안 넣음 ----
+    for (const w of BrowserWindow.getAllWindows()) if (w !== gw && !w.isDestroyed()) w.destroy();
+    const pj = { form: 'project', project_name: '휴머노이드', project_year: '2', vendor: { name: '대진금속', contact: '임용철', phone: '042-000-0000', email: 'a@example.com' }, urgency: '일반', vat_included: true,
+      items: Array.from({ length: 6 }, (_, i) => ({ name: `AL6061-${i + 1}`, unit: 'KG', qty: 1.5, unit_price: 10000, due: '2026-12-11' })), reason: '다족보행로봇 부품 제작', file: po };   // 6줄 > 양식 5줄
+    const pr = await runner.runPurchase(env, pj);
+    const ppop = BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && /compose\.html/.test(w.webContents.getURL()));
+    assert.ok(/과제/.test(decodeURIComponent(ppop.webContents.getURL())), '구매의뢰서(과제) 양식');
+    const READ = `(() => { const d = document.getElementById('editorView_UBAP001').contentDocument; return { title: document.getElementById('title').value, chips: window.__chips || [], files: window.__files || [],
+      rows: [...d.querySelectorAll('table')[0].rows].map(r => [...r.cells].map(c => c.innerText.replace(/\\s+/g, ' ').trim())), info: [...d.querySelectorAll('table')[1].rows].map(r => [...r.cells].map(c => c.innerText.replace(/\\s+/g, ' ').trim())) }; })()`;
+    const ps = await ppop.webContents.executeJavaScript(READ);
+    assert.equal(ps.title, '[휴머노이드 2차] AL6061-1 외 5건 구매의 건'); assert.equal(ps.title, pr.title);
+    assert.deepEqual(ps.chips, [], '수신및참조는 안 건드림'); assert.deepEqual(ps.files, ['견적서_다성오토메이션.pdf']);
+    assert.deepEqual(ps.rows.slice(1, 7), Array.from({ length: 6 }, (_, i) => ['대진금속', `AL6061-${i + 1}`, 'KG', '1.5', '10,000', '15,000', '1,500']), '합쳐진 거래처 칸이 있어도 칸이 안 밀림');
+    assert.deepEqual(ps.rows[7], ['부가세 여부 (■ VAT포함 □ VAT미포함)', '합계', '99,000']); assert.equal(ps.rows.length, 8);
+    assert.deepEqual(ps.info, [['구매 상세 사유', '다족보행로봇 부품 제작'], ['긴급도', '□ 긴급'], ['■ 일반'], ['납기 요청일자', '2026. 12. 11'], ['거래처 정보', '담당자', '임용철'], ['연락처', '042-000-0000'], ['이메일', 'a@example.com']]);
+    // 실제 양식의 체크가 글자(□)가 아니라 체크박스여도 됨
+    {
+      const { FILL_JS, purchasePayload } = require('../src/engine/editorFill');
+      const w = new BrowserWindow({ show: false }); await w.loadFile(path.join(__dirname, 'fixtures', 'purchase_project_body.html'));
+      const r = await w.webContents.executeJavaScript(`(() => { document.querySelectorAll('td').forEach(td => { if (/□/.test(td.textContent)) td.innerHTML = td.innerHTML.replace(/□/g, '<input type="checkbox">'); });
+        const res = (${FILL_JS})(${JSON.stringify(purchasePayload(R.parsePurchase({ ...pj, urgency: '긴급', vat_included: false })))}); return { missing: res.missing, on: [...document.querySelectorAll('input')].map(i => i.hasAttribute('checked')) }; })()`);
+      assert.deepEqual(r, { missing: [], on: [false, true, true, false] }); w.destroy();
+    }
+    // 외화 견적: 원으로 바꾸지 않고 통화 단위와 소수점 그대로 (USD 87.60 × 50 이 4,380원으로 올라갔음 — 2026-12-13)
+    {
+      const { FILL_JS, purchasePayload } = require('../src/engine/editorFill');
+      const w = new BrowserWindow({ show: false }); await w.loadFile(path.join(__dirname, 'fixtures', 'purchase_project_body.html'));
+      const usd = R.parsePurchase({ ...pj, currency: 'USD', vat_included: false, items: [{ name: 'DC-DC 모듈', unit: 'EACH', qty: 50, unit_price: 87.6, amount: 4380 }] });
+      const r = await w.webContents.executeJavaScript(`(() => { const res = (${FILL_JS})(${JSON.stringify(purchasePayload(usd))});
+        const rows = [...document.querySelectorAll('table')[0].rows].map(r => [...r.cells].map(c => c.innerText.replace(/\\s+/g, ' ').trim())); return { missing: res.missing, first: rows[1], sum: rows[rows.length - 1] }; })()`);
+      assert.deepEqual(r, { missing: [], first: ['대진금속', 'DC-DC 모듈', 'EACH', '50', 'USD 87.60', 'USD 4,380.00', 'USD 0.00'], sum: ['부가세 여부 (□ VAT포함 ■ VAT미포함)', '합계', 'USD 4,380.00'] }); w.destroy();
+    }
+    console.log('E2E 구매의뢰서(과제) 작성 창 OK');
+
     // ---- 조직개편으로 연구지원팀이 없으면 연구기획운영팀 ----
     const closeAll = () => { for (const w of BrowserWindow.getAllWindows()) if (w !== gw && !w.isDestroyed()) w.destroy(); };
     const chipsNow = () => BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && /compose\.html/.test(w.webContents.getURL())).webContents.executeJavaScript('window.__chips || []');

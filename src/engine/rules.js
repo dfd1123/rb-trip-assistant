@@ -5,10 +5,11 @@ const yaml = require('js-yaml');
 
 const APPLY_FORM = '출장신청 및 출장경비 사전품의';
 const PURCHASE_FORM = '구매의뢰서';   // 결재작성 › 전체 양식 (품의 입력 없이 바로 전자결재)
+const PROJECT_PURCHASE_FORM = '구매의뢰서(과제)';   // 국가연구개발과제 구매 전용 (연구기획운영팀 공지 2026-12). 합의·수신및참조·시행자는 양식이 자동 지정 → 앱이 안 넣음
 const PURCHASE_PURPOSES = ['생산 운영', '신규 프로젝트', '고객 요청 대응', '품질 개선 / 불량 대응', '설비 유지보수 / 수리', '기타'];
 const PURCHASE_RECIPIENTS = ['구매팀', '경영지원부(전자결재용)', ['연구지원팀', '연구기획운영팀']];   // 구매의뢰서 수신및참조 기본. 배열 = 앞 이름이 조직도에 없으면 다음 (2026-11 조직개편)
-const PROJECT_DETAIL_REQUIRED = ['정부과제', '기타'];   // 세부 프로젝트명 필수 (다른 프로젝트는 선택). 제목엔 세부 이름이 들어감
-const PURCHASE_PROJECTS = ['협동로봇', '천문', '2족보행', '4족보행', '양팔로봇', '관리', 'S사이족보행', '모바일로봇', 'KAI', '정부과제', '기타'];
+const PROJECT_DETAIL_REQUIRED = ['기타'];   // 세부 프로젝트명 필수 (다른 프로젝트는 선택). 제목엔 세부 이름이 들어감
+const PURCHASE_PROJECTS = ['협동로봇', '천문', '2족보행', '4족보행', '양팔로봇', '관리', 'S사이족보행', '모바일로봇', 'KAI', '기타'];   // '정부과제'는 구매의뢰서(과제) 로만 (2026-12)
 const VISITOR_FORM = '외부 방문객 내부 공간 출입 승인 요청의 건';   // 결재작성 › 전체 양식 (예전 '방문자 신청' 양식은 안 씀). 유형 A·B·C 모두 이 양식
 const VISITOR_RECIPIENTS = ['경영지원부(전자결재용)'];   // 방문 사실 공유
 const VISITOR_AREAS = ['1층', '3층', '4층', '5층', '6층', '7층', '7층 대회의실'];   // 양식 '3. 출입 요청 구역' 줄 순서 (7층이 두 줄)
@@ -624,9 +625,71 @@ function parseTripPeriod(text, base = '') {
 /** 구매의뢰서 결재 제목: "[구매의뢰서 - 양팔로봇] 무선 LAN 안테나 연장선 구매 요청의 건" */
 const purchaseTitle = (tag, desc) => `[${PURCHASE_FORM}${tag ? ` - ${tag}` : ''}] ${String(desc || '').trim()} 구매 요청의 건`;
 
-/** 구매의뢰서 입력 검증 (화면 → 엔진). 금액 0 도 그대로 (사용자가 넣은 값) */
+/** 구매의뢰서(과제) 결재 제목: "[휴머노이드 2차] 로봇 구동부 제작용 부품 구매의 건" */
+const projectTag = (name, year) => `[${name} ${year}차]`;
+const projectPurchaseTitle = (name, year, desc) => `${projectTag(name, year)} ${String(desc || '').trim()} 구매의 건`;
+
+/** 줄마다 공급가액·부가세로 나눔. priceVat: 금액이 부가세 포함(온라인 판매가)이면 떼어 냄. 줄에 vat 를 직접 적었으면 그대로 (면세 0 등).
+ *  나머지 줄은 누계로 버림 → 줄 부가세 합 = 전체 공급가액의 10% (원 단위 버림, 세금계산서와 같게) */
+/** 구매 통화: ISO 코드와 소수 자릿수 (KRW·JPY 0, USD·EUR 2). 계산은 최소 단위(원·센트) 정수로 해서 부동소수점 찌꺼기를 막음 */
+function currencyOf(v) {
+  const code = String(v == null || v === '' ? 'KRW' : v).trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) throw new InputError(`통화는 KRW·USD 같은 세 글자 코드여야 해요: ${v}`);
+  const dp = new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits, k = 10 ** dp;
+  return { code, krw: code === 'KRW', dp, k, fix: x => Math.round(x * k) / k };
+}
+/** 외화 금액: 소수점 그대로 ("$1,234.56"·"USD 87.60" → 숫자). 원화는 amount() 가 정수만 받음 */
+function money(v, where, cur) {
+  if (cur.krw) return amount(v, where);
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+  const s = String(v).replace(/[,\s$€£¥]/g, '').replace(new RegExp(`^${cur.code}`, 'i'), '');
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new InputError(`${where}: 금액은 숫자여야 합니다: ${v}`);
+  return Number(s);
+}
+/** 금액 표기: 원화 "4,380" (단위는 부르는 쪽이), 외화 "USD 4,380.00". 단가는 견적서 자릿수 그대로 (87.60000 → 87.60, 0.01235) */
+function moneyText(n, code = 'KRW', { unit = false } = {}) {
+  const { dp } = currencyOf(code);
+  if (code === 'KRW') return Math.round(Number(n) || 0).toLocaleString('ko-KR');
+  return `${code} ${(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: unit ? Math.max(dp, 5) : dp })}`;
+}
+/** 줄 부가세. k: 통화 최소 단위 배수 (원 1, 달러 100). auto=false 면 직접 적은 줄만 (외화 견적에 국내 부가세 10% 를 지어내지 않음) */
+function splitVat(rows, priceVat, k = 1, auto = true) {
+  let cum = 0;
+  return rows.map(r => {
+    if (priceVat) { const vat = r.vat ?? r.amount - Math.round(r.amount / 1.1), amt = r.amount - vat; return { ...r, vat, amount: amt, unit_price: r.qty ? Math.round(amt / r.qty) : amt }; }
+    if (r.vat != null) return r;
+    if (!auto) return { ...r, vat: 0 };
+    const before = Math.floor(cum / 10); cum += Math.round(r.amount * k);
+    return { ...r, vat: (Math.floor(cum / 10) - before) / k };
+  });
+}
+/** 구매의뢰서(과제) 만의 칸: 과제명·연차·부가세 여부(필수), 줄 부가세, 대표 품목 외 ○건 */
+function parseProjectPurchase(data, rows, priceVat, cur) {
+  let name = String(data.project_name || '').trim(), year = String(data.project_year ?? '').trim().replace(/\s*차(년도)?$/, '');
+  const m = /^(.*\S)\s*(\d{1,2})\s*차(?:년도)?$/.exec(name);   // '휴머노이드 2차' 처럼 과제명에 연차까지 적은 경우
+  if (m && year && Number(year) !== Number(m[2])) throw new InputError(`과제명의 ${m[2]}차와 연차 ${year}차가 달라요.`);
+  if (m) { name = m[1]; year = m[2]; }
+  if (!name) throw new InputError('과제명을 적어 주세요.');
+  if (!/^\d{1,2}$/.test(year) || Number(year) < 1) throw new InputError('과제 연차를 숫자로 적어 주세요. (예: 2)');
+  year = String(Number(year));
+  if (!priceVat && typeof data.vat_included !== 'boolean') throw new InputError('부가세 여부(VAT 포함·미포함)를 골라 주세요.');
+  const vat_included = priceVat || data.vat_included;
+  let items = splitVat(rows, priceVat, cur.k, cur.krw || vat_included);   // 외화: VAT 포함을 골랐을 때만 10%
+  const supply = cur.fix(items.reduce((a, i) => a + i.amount, 0)), vat = cur.fix(items.reduce((a, i) => a + i.vat, 0));
+  const real = items.filter(i => i.amount >= 0), lead = real[0] || items[0];   // 할인 줄은 품목 수에 안 셈
+  const summary = lead.name + (real.length > 1 ? ` 외 ${real.length - 1}건` : '');
+  const dues = [...new Set(items.map(i => i.due).filter(Boolean))], day = d => d.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1. $2. $3');
+  const due_text = dues.length <= 1 ? day(dues[0] || '') : items.filter(i => i.due).map(i => `${i.name}: ${day(i.due)}`).join('\n');   // 한 줄로 묶기 전에
+  if (data.lump && real.length > 1) items = [{ ...lead, name: summary, part_no: '', note: '', unit: '식', qty: 1, unit_price: supply, amount: supply, vat }];
+  const tag = projectTag(name, year), given = String(data.title || '').trim(), nz = s => s.replace(/\s/g, '');
+  if (given && !nz(given).startsWith(nz(tag))) throw new InputError(`제목은 ${tag} 로 시작해야 해요. (과제명·연차 필수)`);
+  return { form: 'project', project_name: name, project_year: year, items, supply, vat, vat_included, total: cur.fix(supply + (vat_included ? vat : 0)), due_text, title: given || projectPurchaseTitle(name, year, summary) };
+}
+
+/** 구매의뢰서 입력 검증 (화면 → 엔진). data.form 'project' = 구매의뢰서(과제). 금액 0 도 그대로 (사용자가 넣은 값) */
 function parsePurchase(data) {
-  const where = '구매의뢰서';
+  const isProject = data.form === 'project', cur = currencyOf(data.currency);
+  const unitFix = cur.krw ? Math.round : x => Math.round(x * 1e5) / 1e5;   // 외화 단가는 소수 5자리까지 (견적서 87.60000)
   const items = asList(data.items ? [] : []).length ? [] : (Array.isArray(data.items) ? data.items : []);
   if (!items.length) throw new InputError('구매 요청 내역이 비어 있어요. 발주서를 올리거나 줄을 추가해 주세요.');
   const rows = items.map((it, i) => {
@@ -637,39 +700,42 @@ function parsePurchase(data) {
     if (!/^\d+(\.\d{1,3})?$/.test(qs)) throw new InputError(`${w}: 수량은 0 이상의 숫자여야 해요: ${it.qty}`);
     const qty = Number(qs);
     const empty = x => x === '' || x == null;
-    const signed = (x, k) => { const s = String(x).replace(/[,\s원₩]/g, ''); const neg = /^-/.test(s); return (neg ? -1 : 1) * amount(neg ? s.slice(1) : s, k); };   // 견적서 할인 줄(-10,000)은 받음
-    const amt = empty(it.amount) ? null : signed(it.amount, `${w}.amount`);
-    const unit_price = empty(it.unit_price) ? (amt !== null && qty ? Math.round(amt / qty) : 0) : signed(it.unit_price, `${w}.unit_price`);
+    const signed = (x, k) => { const s = String(x).replace(/[,\s원₩]/g, ''); const neg = /^-/.test(s); return (neg ? -1 : 1) * money(neg ? s.slice(1) : s, k, cur); };   // 견적서 할인 줄(-10,000)은 받음
+    const amt = empty(it.amount) ? null : cur.fix(signed(it.amount, `${w}.amount`));
+    const unit_price = empty(it.unit_price) ? (amt !== null && qty ? unitFix(amt / qty) : 0) : unitFix(signed(it.unit_price, `${w}.unit_price`));
     const row = { name, part_no: String(it.part_no || '').trim(), unit: String(it.unit || 'EA').trim() || 'EA', qty, unit_price,
-      amount: amt === null ? Math.round(qty * unit_price) : amt, due: String(it.due || '').trim(), note: String(it.note || '').trim().slice(0, 80) };
+      amount: amt === null ? cur.fix(qty * unit_price) : amt, due: String(it.due || '').trim(), note: String(it.note || '').trim().slice(0, 80),
+      ...(isProject ? { vat: empty(it.vat) ? null : cur.fix(signed(it.vat, `${w}.vat`)) } : {}) };
     return row;   // 납기 요청일자는 선택
   });
   const purpose = String(data.purpose || '').trim();
-  if (!PURCHASE_PURPOSES.includes(purpose)) throw new InputError('구매목적을 골라 주세요.');
+  if (!isProject && !PURCHASE_PURPOSES.includes(purpose)) throw new InputError('구매목적을 골라 주세요.');
   const project = String(data.project || '').trim();
-  if (!PURCHASE_PROJECTS.includes(project)) throw new InputError('프로젝트명을 골라 주세요.');
+  if (!isProject && project === '정부과제') throw new InputError(`과제 구매는 '${PROJECT_PURCHASE_FORM}' 양식으로 올려요. [과제 구매]를 골라 주세요.`);
+  if (!isProject && !PURCHASE_PROJECTS.includes(project)) throw new InputError('프로젝트명을 골라 주세요.');
   const purpose_etc = String(data.purpose_etc || '').trim(), project_etc = String(data.project_etc || '').trim();
-  if (purpose === '기타' && !purpose_etc) throw new InputError('구매목적 기타 내용을 적어 주세요.');
-  if (PROJECT_DETAIL_REQUIRED.includes(project) && !project_etc) throw new InputError(`${project}는 세부 프로젝트명을 적어 주세요.`);
+  if (!isProject && purpose === '기타' && !purpose_etc) throw new InputError('구매목적 기타 내용을 적어 주세요.');
+  if (!isProject && PROJECT_DETAIL_REQUIRED.includes(project) && !project_etc) throw new InputError(`${project}는 세부 프로젝트명을 적어 주세요.`);
   const urgency = String(data.urgency || '일반').trim();
   if (!['긴급', '일반'].includes(urgency)) throw new InputError('긴급도는 긴급·일반 중 하나예요.');
   const v = data.vendor || {};
   const vendor = { name: String(v.name || '').trim(), contact: String(v.contact || '').trim(), phone: String(v.phone || '').trim(), email: String(v.email || '').trim() };
   if (!vendor.name) throw new InputError('거래처 이름이 없어요.');
-  const supply = rows.reduce((a, r) => a + r.amount, 0);
+  const supply = cur.fix(rows.reduce((a, r) => a + r.amount, 0));
   if (supply < 0) throw new InputError('구매 금액 합계가 0원보다 작아요. 할인 줄 금액을 확인해 주세요.');
   // 온라인 판매가(제품 페이지)는 이미 부가세 포함 → 합계는 그대로 더하고 'VAT포함'. 발주서는 공급가액 + 부가세
-  const price_vat = data.price_vat === undefined ? Boolean(data.link && data.link.url && data.link.priceVat !== 'excl') : Boolean(data.price_vat);
+  const price_vat = cur.krw && (data.price_vat === undefined ? Boolean(data.link && data.link.url && data.link.priceVat !== 'excl') : Boolean(data.price_vat));   // 외화 가격(해외 쇼핑몰)에서는 국내 부가세를 떼지 않음
+  const pj = isProject ? parseProjectPurchase(data, rows, price_vat, cur) : null;
   const vat_included = price_vat || Boolean(data.vat_included);
-  const total = data.total === '' || data.total == null ? (vat_included && !price_vat ? supply + Math.floor(supply / 10) : supply)   /* 부가세 원 단위 버림 (세금계산서와 같게) */ : amount(data.total, 'total');
+  const total = data.total === '' || data.total == null ? (vat_included && !price_vat ? cur.fix(supply + Math.floor(Math.round(supply * cur.k) / 10) / cur.k) : supply)   /* 부가세 원 단위 버림 (세금계산서와 같게) */ : cur.fix(money(data.total, 'total', cur));
   const reason = String(data.reason || '').trim(); if (!reason) throw new InputError('구매 상세 사유를 적어 주세요.');
-  const title = String(data.title || '').trim() || purchaseTitle(project_etc || project, rows[0].name + ((n => n > 1 ? ` 외 ${n - 1}건` : '')(rows.filter(r => r.amount >= 0).length)));   // 할인 줄은 품목 수에 안 셈
+  const title = pj ? pj.title : String(data.title || '').trim() || purchaseTitle(project_etc || project, rows[0].name + ((n => n > 1 ? ` 외 ${n - 1}건` : '')(rows.filter(r => r.amount >= 0).length)));   // 할인 줄은 품목 수에 안 셈
   const file = String(data.file || '').trim();
   const l = data.link || {};
   if (file && l.url) throw new InputError('발주서 파일과 제품 페이지는 둘 중 하나만 쓸 수 있어요.');
   const link = l.url && /^https?:\/\//i.test(String(l.url)) ? { url: String(l.url).trim(), title: String(l.title || '').trim().slice(0, 120), shot: String(l.shot || '').trim(), ...(l.priceVat ? { priceVat: String(l.priceVat) } : {}) } : null;   // 제품 페이지 (사유에 링크·캡처)
   if (!file && !link) throw new InputError('발주서 파일이나 제품 페이지가 있어야 해요.');
-  return { items: rows, link, price_vat, purpose, purpose_etc, project, project_etc, urgency, substitutable: Boolean(data.substitutable), vendor, supply, vat_included, total, reason, title, file, memo: String(data.memo || '').trim() };
+  return { items: rows, link, price_vat, purpose, purpose_etc, project, project_etc, urgency, substitutable: Boolean(data.substitutable), vendor, supply, vat_included, total, currency: cur.code, reason, title, file, memo: String(data.memo || '').trim(), ...(pj || { form: 'normal' }) };
 }
 
 /** 외부 방문객 결재 제목: "외부 방문객 내부 공간 출입 승인 요청의 건 (11/5 현대자동차 김철수 외 2명)" */
@@ -737,7 +803,7 @@ module.exports = {
   claimable,
   VISITOR_FORM, VISITOR_RECIPIENTS, VISITOR_AREAS, VISITOR_SHOOTS, VISITOR_LINES, visitorTitle, visitorUrgent, parseVisitor,
   NO_VAT, RECEIPT_KINDS, NO_VAT_KINDS, placeTokens, AMBIGUOUS_PLACES,
-  APPLY_FORM, REPORT_FORM, PURCHASE_FORM, ENT_MAX, parseTripPeriod, adoptRecord, DEFAULT_TIMES, withDefaultTimes,PURCHASE_PURPOSES, PURCHASE_PROJECTS, PURCHASE_RECIPIENTS, PROJECT_DETAIL_REQUIRED, purchaseTitle, parsePurchase, BUDGET_ITEMS, TRANSPORT_MODES, CORPORATE_CARS, APPLY_CATEGORIES, REPORT_CATEGORIES,
+  APPLY_FORM, REPORT_FORM, PURCHASE_FORM, PROJECT_PURCHASE_FORM, projectPurchaseTitle, currencyOf, moneyText, ENT_MAX, parseTripPeriod, adoptRecord, DEFAULT_TIMES, withDefaultTimes,PURCHASE_PURPOSES, PURCHASE_PROJECTS, PURCHASE_RECIPIENTS, PROJECT_DETAIL_REQUIRED, purchaseTitle, parsePurchase, BUDGET_ITEMS, TRANSPORT_MODES, CORPORATE_CARS, APPLY_CATEGORIES, REPORT_CATEGORIES,
   InputError, ro, applyTitle, reportTitle, budgetMemo, parseCarText, parseTransitText, roundTrip,
   parseApply, parseReport, parseSettle, PUI_FORM, parsePui, AI_CONSENT, capTotal, dueRepeat, puiTitle, parseExpenses, transportExpense, fuelOnlyExpense, applyPrompt, reportPrompt, extractYaml,
   OVERSEAS_GRADES, OVERSEAS_RATES, OVERSEAS_RATES_EXEC, overseasGuess, overseasExpenses,

@@ -12,7 +12,7 @@ async function rpc(path, body){
 const won = n => (Number(n)||0).toLocaleString('ko-KR') + '원';
 // 금액 칸: 전각 숫자(１２０００)·쉼표·원·₩ 정리, 소수점은 반올림 (12,000.00 → 12000). 그래도 숫자 꼴이 아니면 숫자만 모음
 const num = s => { const t = String(s ?? '').normalize('NFKC').replace(/[,\s원₩]/g, ''); return /^-?\d+(\.\d+)?$/.test(t) ? Math.round(Math.abs(+t)) : Number(t.replace(/[^\d]/g, '')) || 0; };
-const snum = s => { const t = String(s ?? '').normalize('NFKC').replace(/[,\s원₩]/g, ''); return t === '' ? 0 : Number.isFinite(+t) ? +t : (/^-/.test(t) ? -1 : 1) * num(t); };   // 구매 금액: 부호(할인 -5,000)·소수점(12,000.00) 그대로. num() 은 둘 다 버려 100배가 됐음
+const snum = s => { const t = String(s ?? '').normalize('NFKC').replace(/[,\s원₩$€£¥]/g, ''); return t === '' ? 0 : Number.isFinite(+t) ? +t : (/^-/.test(t) ? -1 : 1) * num(t); };   // 구매 금액: 부호(할인 -5,000)·소수점(12,000.00) 그대로. num() 은 둘 다 버려 100배가 됐음
 const qtyNum = s => String(s ?? '').trim() === '' ? 1 : Number(String(s).replace(/[^\d.]/g,'').replace(/(\..*)\./g, '$1')) || 0;   // 빈 수량 = 1 (엔진 parsePurchase 와 같게 — 0 으로 보내 0원 줄이 됐음)   // 수량은 소수 가능 (1.5m). num() 은 점을 버려 1.5 → 15 가 됐음
 const radio = name => (document.querySelector(`input[name=${name}]:checked`)||{}).value;
 const setRadio = (name, v) => { const el = document.querySelector(`input[name=${name}][value="${v}"]`); if(el) el.checked = true; };
@@ -1180,6 +1180,7 @@ function loadAiSettings(clearKey = false){   // clearKey: 저장·삭제 뒤에�
   sel.innerHTML = '<option value="none">사용 안 함 (템플릿)</option>' + Object.entries(META.providers).map(([k,v]) => `<option value="${k}">${v.label}</option>`).join('');
   sel.value = c.aiProvider || (c.aiBuiltin ? 'gemini' : 'none'); $('#s_model').value = aiModelOf(sel.value);
   $('#s_model').placeholder = META.providers[sel.value] ? `기본: ${META.providers[sel.value].model}` : '비우면 기본 모델';
+  if(!c.aiTeamKey) $('#s_ai_note').textContent = '이 실행에는 팀 공용 Gemini 키가 들어 있지 않아요 (설치본에만 내장). Gemini·Claude·OpenAI 모두 개인 키가 있어야 해요.';   // 개발 실행·키 없이 만든 빌드
   const keyHint = () => { const k = $('#s_ai').value; $('#s_key').placeholder = c.aiKeySet && !c.aiBuiltin && c.aiProvider && k !== c.aiProvider && k !== 'none' ? '이 회사의 API 키를 넣어 주세요 (예전 회사 키는 이 회사에 쓰지 않아요)' : c.aiKeySet && !c.aiBuiltin ? '저장됨 (바꾸려면 새 키 입력)' : k === 'gemini' && c.aiBuiltin ? '팀 공용 Gemini 키 사용 중 (개인 키를 넣으면 그게 우선)' : k === 'none' ? '' : 'API 키 붙여넣기 (필수)'; };
   $('#btnAiClear').hidden = !(c.aiKeySet && !c.aiBuiltin);   // 개인 키가 있을 때만. 팀 공용 키는 앱에 들어 있어 지울 수 없음
   if(clearKey) $('#s_key').value = ''; keyHint(); aiKeyRow(); sel.oninput = () => { $('#s_key').value = ''; keyHint(); aiKeyRow(); };   // 설정을 열 때마다 리스너가 쌓이지 않게 (덮어쓰기)
@@ -1222,7 +1223,7 @@ function loadPurchaseList(){
       const el = document.createElement('div'); el.className = 'item';
       const st = x.docNo ? pill('결재', x.status || '', `${x.status || ''} · ${x.docNo}`) : '<span class="pill">상신 전</span>';
       el.innerHTML = `<div><b></b>${st}<div class="sub" style="margin:2px 0 0"></div></div><div class="inline"></div>`;
-      el.querySelector('b').textContent = x.title.replace(/^\[[^\]]*\]\s*/, '');
+      el.querySelector('b').textContent = x.title.replace(/^\[구매의뢰서[^\]]*\]\s*/, '');   // 과제 구매는 [과제명 0차] 를 남김
       el.querySelector('.sub').textContent = `${x.date || ''}${x.docNo ? ' · ' + x.docNo : ''}${x.local ? ` · 이 PC에서 작성` : ''}`;
       const btns = el.querySelector('.inline');
       if(x.local && x.local.data){ const b = document.createElement('button'); b.className = 'btn small'; b.textContent = '다시 불러오기'; b.title = '그때 입력한 내용을 아래 칸에 다시 채워요'; b.onclick = () => { puView('new'); restorePurchase(x.local.data); puRead = (x.local.data.link && x.local.data.link.url) || x.local.data.file || ''; revealPurchase(); $('#pu_status').textContent = '전에 작성한 내용을 불러왔어요.'; }; btns.appendChild(b); }
@@ -1244,72 +1245,135 @@ function initPurchase(){
 }
 function puItemRow(it = {}){
   const tr = document.createElement('tr');
-  tr.innerHTML = '<td><input class="name"></td><td><input class="unit"></td><td><input class="qty" inputmode="numeric"></td><td><input class="price" inputmode="numeric"></td><td><input class="amt" inputmode="numeric"></td><td><input class="due" type="date"></td><td><input class="note" placeholder="예: 옵션 1.0M"></td><td><button class="btn small del" type="button">✕</button></td>';
+  tr.innerHTML = '<td><input class="name"></td><td><input class="unit"></td><td><input class="qty" inputmode="numeric"></td><td><input class="price" inputmode="numeric"></td><td><input class="amt" inputmode="numeric"></td><td class="pj-only"><input class="vat" inputmode="numeric"></td><td><input class="due" type="date"></td><td><input class="note" placeholder="예: 옵션 1.0M"></td><td><button class="btn small del" type="button">✕</button></td>';
   const q = c => tr.querySelector('.' + c);
-  q('name').value = it.part_no && !(it.name || '').includes(it.part_no) ? `${it.name || ''} (${it.part_no})`.trim() : (it.name || ''); q('unit').value = it.unit || 'EA'; q('qty').value = it.qty ?? 1; q('price').value = it.unit_price != null && it.unit_price !== '' ? Number(it.unit_price).toLocaleString('ko-KR') : '';   // 비운 단가는 비운 채로 (0 아님)
-  q('amt').value = it.amount != null && it.amount !== '' ? Number(it.amount).toLocaleString('ko-KR') : ''; q('due').value = it.due || ''; q('note').value = it.note || '';   // (주석에 묻혀 금액·납기·비고가 안 채워졌음 — 2026-11-10)
-  const recalc = () => { if(q('price').value.trim() !== '') q('amt').value = Math.round(qtyNum(q('qty').value) * snum(q('price').value)).toLocaleString('ko-KR'); puRender(); };   // 단가를 비워 두면 금액은 그대로 (단가 = 금액 ÷ 수량은 보낼 때)
+  q('name').value = it.part_no && !(it.name || '').includes(it.part_no) ? `${it.name || ''} (${it.part_no})`.trim() : (it.name || ''); q('unit').value = it.unit || 'EA'; q('qty').value = it.qty ?? 1; q('price').value = it.unit_price != null && it.unit_price !== '' ? puNum(it.unit_price, 5) : '';   // 비운 단가는 비운 채로 (0 아님)
+  q('amt').value = it.amount != null && it.amount !== '' ? puNum(it.amount) : ''; q('vat').value = it.vat != null && it.vat !== '' ? puNum(it.vat) : ''; q('due').value = it.due || ''; q('note').value = it.note || '';   // (주석에 묻혀 금액·납기·비고가 안 채워졌음 — 2026-11-10)
+  const recalc = () => { if(q('price').value.trim() !== '') q('amt').value = puNum(puFix(qtyNum(q('qty').value) * snum(q('price').value))); puRender(); };   // 단가를 비워 두면 금액은 그대로 (단가 = 금액 ÷ 수량은 보낼 때)
   q('qty').addEventListener('input', recalc); q('price').addEventListener('input', recalc);
-  q('amt').addEventListener('input', puRender); q('due').addEventListener('change', puRender); q('note').addEventListener('input', puRender);
+  q('amt').addEventListener('input', puRender); q('vat').addEventListener('input', puRender); q('due').addEventListener('change', puRender); q('note').addEventListener('input', puRender);
   q('del').onclick = () => { tr.remove(); puRender(); };
   $('#pu_items tbody').appendChild(tr);
   return tr;
 }
-function puItems(){ return [...$('#pu_items tbody').querySelectorAll('tr')].map(tr => { const q = c => tr.querySelector('.' + c).value.trim(); return { name: q('name'), part_no: '', unit: q('unit') || 'EA', qty: qtyNum(q('qty')), unit_price: q('price') === '' ? '' : snum(q('price')), amount: q('amt') === '' ? '' : snum(q('amt')), due: q('due'), note: q('note') }; }); }
+function puItems(){ return [...$('#pu_items tbody').querySelectorAll('tr')].map(tr => { const q = c => tr.querySelector('.' + c).value.trim(); return { name: q('name'), part_no: '', unit: q('unit') || 'EA', qty: qtyNum(q('qty')), unit_price: q('price') === '' ? '' : snum(q('price')), amount: q('amt') === '' ? '' : snum(q('amt')), vat: q('vat') === '' ? '' : snum(q('vat')), due: q('due'), note: q('note') }; }); }
+const puPj = () => radio('pu_form') === 'project';   // 과제 구매 = 구매의뢰서(과제) 양식
+/* 통화: 견적서 통화 그대로 (USD 87.60 × 50 이 4,380원으로 올라갔음 — 2026-12-13). 원·엔은 소수 없음, 달러·유로는 2자리 */
+const puCur = () => $('#pu_cur').value || 'KRW';
+const puDp = () => { try { return new Intl.NumberFormat('en', { style: 'currency', currency: puCur() }).resolvedOptions().maximumFractionDigits; } catch(e){ return 2; } };
+const puFix = x => { const k = 10 ** puDp(); return Math.round(x * k) / k; };
+const puNum = (n, max = puDp()) => Number(n).toLocaleString('ko-KR', { maximumFractionDigits: Math.max(max, puDp()) });   // 입력 칸 (단가는 5자리까지: 87.6, 0.01235)
+const puMoney = (n, unit = false) => puCur() === 'KRW' ? won(n) : `${puCur()} ${(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: puDp(), maximumFractionDigits: unit ? Math.max(5, puDp()) : puDp() })}`;   // 원화 "4,380원" · 외화 "USD 4,380.00" (unit: 단가는 견적서 자릿수 그대로)
+function setPuCur(c){ c = /^[A-Z]{3}$/.test(c || '') ? c : 'KRW'; const sel = $('#pu_cur'); if(![...sel.options].some(o => o.value === c)) sel.add(new Option(c, c)); sel.value = c; }
+let puPriceVat = false;   // 견적서 금액이 '부가세 포함' 가격 (부가세 줄이 따로 없음) → 온라인 판매가처럼 공급가액·부가세로 나눔
+/** 견적서 요약에 외화가 보이는데 통화가 원이면 그 통화 코드 (예전 기록·통화를 못 읽은 경우 경고) */
+function puCurHint(){ if(puCur() !== 'KRW') return ''; const t = puSummary.join(' '), m = /\b(USD|EUR|JPY|CNY|GBP)\b/.exec(t); return m ? m[1] : /US\$|\$\s?\d/.test(t) ? 'USD' : /€/.test(t) ? 'EUR' : /£/.test(t) ? 'GBP' : ''; }
+const puPjTag = () => { const n = $('#pu_pj_name').value.trim(), y = $('#pu_pj_year').value.replace(/\D/g, ''); return n && Number(y) ? `[${n} ${Number(y)}차]` : ''; };
+/** 과제 구매: 줄마다 공급가액·부가세 (엔진 rules.splitVat 과 같게). 직접 적은 부가세는 그대로, 나머지는 누계로 버림 */
+function puSplit(items, online, vatIn){
+  let cum = 0; const k = 10 ** puDp(), auto = puCur() === 'KRW' || vatIn;   // 외화: VAT 포함을 골랐을 때만 10% (견적서에 없는 부가세를 지어내지 않음)
+  return items.map(i => { const amt = i.amount === '' ? puFix(i.qty * i.unit_price) : i.amount;
+    if(online){ const vat = i.vat === '' ? amt - Math.round(amt / 1.1) : i.vat; return { amt: amt - vat, vat }; }
+    if(i.vat !== '') return { amt, vat: i.vat };
+    if(!auto) return { amt, vat: 0 };
+    const before = Math.floor(cum / 10); cum += Math.round(amt * k); return { amt, vat: (Math.floor(cum / 10) - before) / k }; });
+}
+/** 화면·확인 창에 보이는 합계 {supply, vat, total, rows} */
+function puSums(items, vatIn, online){
+  if(puPj()){ const rows = puSplit(items, online, vatIn), supply = puFix(rows.reduce((a, r) => a + r.amt, 0)), vat = puFix(rows.reduce((a, r) => a + r.vat, 0)); return { rows, supply, vat, total: puFix(supply + (vatIn ? vat : 0)) }; }
+  const supply = puFix(items.reduce((a, i) => a + (i.amount === '' ? puFix(i.qty * i.unit_price) : i.amount), 0)), k = 10 ** puDp();
+  return { rows: null, supply, vat: 0, total: vatIn && !online ? puFix(supply + Math.floor(Math.round(supply * k) / 10) / k) : supply };
+}
 function purchaseData(){
-  return { file: puLink ? '' : puFile, link: puFile ? null : puLink, summary: puSummary, memo: $('#pu_memo').value.trim(), purpose: $('#pu_purpose').value, purpose_etc: $('#pu_purpose_etc').value.trim(), project: $('#pu_project').value, project_etc: $('#pu_project_etc').value.trim(),
-    urgency: radio('pu_urgency') || '일반', substitutable: radio('pu_sub') === 'yes', items: puItems(), vat_included: $('#pu_vat').checked, price_vat: puOnlineVatIn(), total: '',
+  const pj = puPj(), sel = radio('pu_vat_sel');
+  return { form: pj ? 'project' : 'normal', currency: puCur(), project_name: $('#pu_pj_name').value.trim(), project_year: $('#pu_pj_year').value.trim(), lump: pj && $('#pu_lump').checked, file: puLink ? '' : puFile, link: puFile ? null : puLink, summary: puSummary, memo: $('#pu_memo').value.trim(), purpose: $('#pu_purpose').value, purpose_etc: $('#pu_purpose_etc').value.trim(), project: $('#pu_project').value, project_etc: $('#pu_project_etc').value.trim(),
+    urgency: radio('pu_urgency') || '일반', substitutable: radio('pu_sub') === 'yes', items: puItems(), vat_included: pj ? (puOnlineVatIn() || (sel ? sel === 'incl' : null)) : $('#pu_vat').checked, price_vat: puOnlineVatIn(), total: '',
     vendor: { name: $('#pu_vendor').value.trim(), contact: $('#pu_contact').value.trim(), phone: $('#pu_phone').value.trim(), email: $('#pu_email').value.trim() },
     title: $('#pu_title').value.trim(), reason: $('#pu_reason').value.trim() };
 }
 // 저장해 둔 구매를 다시 채울 때: 그때 제목을 그대로 (puDesc 가 없으면 puRender 가 다른 구매의 설명이나 메모로 제목을 다시 만들었음)
 function restorePurchase(d){ $('#pu_title').dataset.manual = d.title ? '1' : ''; puDesc = ''; fillPurchase(d); }
 function fillPurchase(d){
+  // 예전 기록의 '정부과제' 구매는 구매의뢰서(과제) 로 (2026-12 양식 개정). 제목 앞은 연차를 적을 때 [과제명 0차] 로 바뀜
+  if(!d.form && d.project === '정부과제') d = { ...d, form: 'project', ...splitPjName(d.project_etc), project: '', project_etc: '', vat_included: d.vat_included || null };   // 예전 '포함 안 함'은 고른 게 아니라 기본값이었을 수 있음
+  setPuCur(d.currency); puPriceVat = !!(d.file && d.price_vat);   // 통화 먼저 (줄 금액 표시 자릿수가 통화를 따름)
+  setRadio('pu_form', d.form === 'project' ? 'project' : 'normal'); puFormToggle(); $('#pu_pj_name').value = d.project_name || ''; $('#pu_pj_year').value = d.project_year || ''; $('#pu_lump').checked = !!d.lump;
+  $$('input[name=pu_vat_sel]').forEach(r => r.checked = d.form === 'project' && d.vat_included != null && r.value === (d.vat_included ? 'incl' : 'excl'));
   puFile = d.file || ''; renderPoChip(); puLink = d.link && d.link.url ? d.link : null; renderUrlCard(); puSummary = Array.isArray(d.summary) ? d.summary : [];
   setRadio('pu_src', puLink ? 'url' : 'file'); puSrcToggle();
   $('#pu_memo').value = d.memo || ''; $('#pu_purpose').value = d.purpose || ''; $('#pu_purpose_etc').value = d.purpose_etc || ''; $('#pu_project').value = d.project || ''; $('#pu_project_etc').value = d.project_etc || '';
   setRadio('pu_urgency', d.urgency || '일반'); setRadio('pu_sub', d.substitutable ? 'yes' : 'no'); $('#pu_vat').checked = !!d.vat_included;
   $('#pu_items tbody').innerHTML = ''; (d.items || []).forEach(puItemRow);
   const v = d.vendor || {}; $('#pu_vendor').value = v.name || ''; $('#pu_contact').value = v.contact || ''; $('#pu_phone').value = v.phone || ''; $('#pu_email').value = v.email || '';
-  $('#pu_title').value = d.title || ''; $('#pu_reason').value = d.reason || '';
+  $('#pu_title').value = puPj() && puPjTag() ? String(d.title || '').replace(/^\s*\[구매의뢰서[^\]]*\]\s*(.*?)(\s*구매 요청의 건)?\s*$/, (_, t, e) => `${puPjTag()} ${t}${e ? ' 구매의 건' : ''}`) : d.title || ''; $('#pu_reason').value = d.reason || '';   // 예전 양식 제목이면 새 꼴로
   puRender();
 }
-const DETAIL_REQ = ['정부과제', '기타'];   // 세부 프로젝트명 필수
-function puTag(){ return $('#pu_project_etc').value.trim() || $('#pu_project').value; }   // 제목: 세부 프로젝트명이 있으면 그것
+/** '휴머노이드 2차' → 과제명·연차 */
+function splitPjName(s){ const m = /^(.*\S)\s*(\d{1,2})\s*차(?:년도)?$/.exec(String(s || '').trim()); return { project_name: m ? m[1] : String(s || '').trim(), project_year: m ? m[2] : '' }; }
+function puFormToggle(){ const pj = puPj(); $('#tab-purchase').classList.toggle('pj', pj);
+  $('#pu_title').placeholder = pj ? '자동 작성하면 채워져요 — [과제명 0차] 무엇을 구매의 건' : '자동 작성하면 채워져요 — [구매의뢰서 - 프로젝트] 무엇을 구매 요청의 건';
+  if(pj) $('#pu_pj_list').innerHTML = projectNames(META.config).map(n => `<option value="${escH(n)}"></option>`).join(''); }
+const DETAIL_REQ = ['기타'];   // 세부 프로젝트명 필수
+function puTag(){ return puPj() ? puPjTag().slice(1, -1) || $('#pu_pj_name').value.trim() : $('#pu_project_etc').value.trim() || $('#pu_project').value; }   // 제목: 세부 프로젝트명이 있으면 그것
 let puDesc = '';   // AI 가 쓴 제목 설명. 제목을 직접 고치면 그대로 둔다
 function puRender(){
   $('#pu_purpose_etc').classList.toggle('hidden', $('#pu_purpose').value !== '기타'); $('#pu_project_etc').classList.toggle('hidden', !$('#pu_project').value);
   $('#pu_project_etc').placeholder = DETAIL_REQ.includes($('#pu_project').value) ? '세부 프로젝트명 (필수 — 제목에 들어가요)' : '세부 프로젝트명 (선택 — 제목에 들어가요)';
   const online = puOnlineVatIn();   // 온라인 판매가가 부가세 포함이면 그대로 (VAT 별도 가격인 쇼핑몰은 발주서처럼 +10%)
-  if(online){ $('#pu_vat').checked = true; $('#pu_vat').disabled = true; } else $('#pu_vat').disabled = false;
-  const items = puItems(), supply = items.reduce((a, i) => a + (i.amount === '' ? i.qty * i.unit_price : i.amount), 0), total = $('#pu_vat').checked && !online ? supply + Math.floor(supply / 10) : supply;
-  $('#pu_total').textContent = `합계 ${won(total)}${online ? ' (온라인 판매가 · 부가세 포함)' : $('#pu_vat').checked ? ` (공급가액 ${won(supply)} + 부가세)` : ''}`;
+  const url = radio('pu_src') === 'url';   // 견적서에서 읽은 '부가세 포함가'는 잘못 읽었을 수 있어 사람이 풀 수 있게 (온라인 판매가만 잠금)
+  if(online) $('#pu_vat').checked = true; $('#pu_vat').disabled = online && url;
+  const pj = puPj();
+  if(pj && online) setRadio('pu_vat_sel', 'incl'); $$('input[name=pu_vat_sel]').forEach(r => r.disabled = pj && online && url);
+  const items = puItems(), vatIn = pj ? radio('pu_vat_sel') === 'incl' : $('#pu_vat').checked, { supply, vat, total, rows } = puSums(items, vatIn, online);
+  $('#pu_amt_h').textContent = pj && online ? (url ? '판매가' : 'VAT 포함 금액') : '공급가액';   // 판매가에서 부가세를 떼어 결재 문서엔 공급가액·부가세로
+  if(rows) [...$('#pu_items tbody').rows].forEach((tr, i) => { tr.querySelector('.vat').placeholder = puNum(rows[i].vat); });   // 비워 두면 이 금액
+  if(pj) $('#pu_total').textContent = `합계 ${puMoney(total)} (공급가액 ${puMoney(supply)}${vatIn ? ` + 부가세 ${puMoney(vat)}` : vat ? ` · 부가세 ${puMoney(vat)} 별도` : ' · 부가세 없음'})`;
+  else $('#pu_total').textContent = `합계 ${puMoney(total)}${online ? (url ? ' (온라인 판매가 · 부가세 포함)' : ' (견적 금액 · 부가세 포함)') : $('#pu_vat').checked ? ` (공급가액 ${puMoney(supply)} + 부가세)` : ''}`;
+  { const hint = puCurHint(); $('#pu_cur_warn').classList.toggle('hidden', !hint); $('#btnPuReread').classList.toggle('hidden', !(puFile || puLink));
+    if(hint) $('#pu_cur_warn_t').textContent = `⚠️ 견적서 금액은 ${hint} 로 보이는데 지금은 원(KRW)으로 올라가요. 견적서를 다시 읽거나, 통화를 ${hint} 로 바꾸고 단가·금액을 견적서와 맞춰 주세요.`; }
   // 제목 설명: AI 가 메모로 쓴 짧은 설명 → 없으면 메모 그대로 → 없으면 첫 품명(짧게). 긴 모델명 그대로 쓰지 않음
   if(!$('#pu_title').dataset.manual){ const memo = $('#pu_memo').value.trim().replace(/\s*(구매|요청|구입)(\s*요청)?(의\s*건)?\s*$/, ''), first = items[0] && items[0].name ? items[0].name.replace(/\s*\(.*\)\s*$/, '').slice(0, 30) : '';
-    const desc = puDesc || (memo && memo.length <= 40 ? memo : '') || (first ? first + (items.length > 1 ? ` 외 ${items.length - 1}건` : '') : ''); $('#pu_title').value = desc ? `[구매의뢰서${puTag() ? ' - ' + puTag() : ''}] ${desc} 구매 요청의 건` : ''; }
+    const desc = puDesc || (memo && memo.length <= 40 ? memo : '') || (first ? first + (items.length > 1 ? ` 외 ${items.length - 1}건` : '') : ''); $('#pu_title').value = !desc ? '' : pj ? `${puPjTag() || '[과제명 0차]'} ${desc} 구매의 건` : `[구매의뢰서${puTag() ? ' - ' + puTag() : ''}] ${desc} 구매 요청의 건`; }
   $('#pu_err').textContent = '';
   const d = purchaseData();
   // 구매 정보 카드 아래 한 줄: 거래처 · 합계
-  $('#ppVendor').textContent = d.vendor.name ? `${d.vendor.name} · 품목 ${items.length}건${$('#pu_vat').checked ? ' · 부가세 포함' : ''}` : '거래처 —';
-  if(typeof countTo === 'function') countTo($('#ppTotal'), total); else $('#ppTotal').textContent = won(total);
+  $('#ppVendor').textContent = d.vendor.name ? `${d.vendor.name} · 품목 ${items.length}건${vatIn ? ' · 부가세 포함' : ''}` : '거래처 —';
+  if(puCur() === 'KRW' && typeof countTo === 'function') countTo($('#ppTotal'), total); else { const el = $('#ppTotal'); el._anim = (el._anim || 0) + 1; el.dataset.v = 0; el.textContent = puMoney(total); }   // 외화는 세는 효과 없이 (countTo 는 원 단위 정수)
   if(typeof renderReady === 'function') renderReady('#puReadyList', '#puReadyBar', '#puReadyPct', [
     radio('pu_src') === 'url' ? { label: '제품 페이지', ok: !!puLink, focus: '#pu_url' } : { label: '발주서', ok: !!puFile, focus: '#po_drop' },   // 고른 쪽만, 필수
     { label: '구매 요청 내역', ok: d.items.length > 0 && d.items.every(i => i.name), focus: '#pu_items' },
     { label: '납기 요청일자', ok: d.items.length > 0 && d.items.every(i => i.due), optional: true, focus: '#pu_due_all' },
+    ...(pj ? [{ label: '과제명·연차', ok: !!puPjTag(), focus: d.project_name ? '#pu_pj_year' : '#pu_pj_name' }, { label: '부가세 여부', ok: d.vat_included !== null, focus: '#pu_vat_seg' }] : [
     { label: '구매목적', ok: !!d.purpose && (d.purpose !== '기타' || !!d.purpose_etc), focus: '#pu_purpose' },
-    { label: '프로젝트명', ok: !!d.project && (!DETAIL_REQ.includes(d.project) || !!d.project_etc), focus: DETAIL_REQ.includes(d.project) ? '#pu_project_etc' : '#pu_project' },
+    { label: '프로젝트명', ok: !!d.project && (!DETAIL_REQ.includes(d.project) || !!d.project_etc), focus: DETAIL_REQ.includes(d.project) ? '#pu_project_etc' : '#pu_project' }]),
     { label: '거래처', ok: !!d.vendor.name, focus: '#pu_vendor' },
     { label: '구매 상세 사유', ok: !!d.reason.split(SUM_HEAD)[0].trim(), focus: '#pu_memo' },   // 요약만 있고 사유 글이 없으면 미완
-    { label: '제목', ok: !!d.title, focus: '#pu_title' },
+    { label: '제목', ok: !!d.title && (!pj || pjTitleOk(d)), focus: '#pu_title' },
   ], '#btnPurchase', '그룹웨어에 입력하기');
   try { localStorage.pu_draft = JSON.stringify({ ...d, desc: puDesc, manual: !!$('#pu_title').dataset.manual }); } catch(e){ /* 저장 공간 없음 */ }   // 제목 설명·직접 고침 여부도 (다시 켜면 메모로 제목을 다시 만들었음)
 }
+const pjTitleOk = d => { const t = puPjTag().replace(/\s/g, ''); return !!t && d.title.replace(/\s/g, '').startsWith(t); };
+// 과제명·연차: '휴머노이드 2차' 로 적으면 나눠 담고, 직접 고친 제목이면 앞의 [ ] 만 새 과제명으로
+['#pu_pj_name', '#pu_pj_year'].forEach(id => { $(id).addEventListener('input', puRender); $(id).addEventListener('change', () => {
+  const s = splitPjName($('#pu_pj_name').value); if(s.project_year){ $('#pu_pj_name').value = s.project_name; if(id === '#pu_pj_name' || !$('#pu_pj_year').value.trim()) $('#pu_pj_year').value = s.project_year; }   // 방금 적은 쪽이 우선
+  if($('#pu_title').dataset.manual && puPjTag()){ const t = $('#pu_title').value, old = /^\s*\[구매의뢰서/.test(t);   // 예전 양식 제목([구매의뢰서 - …] … 구매 요청의 건)은 끝도 새 꼴로
+    $('#pu_title').value = `${puPjTag()} ${t.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*구매 요청의 건\s*$/, m => old ? ' 구매의 건' : m)}`; }
+  puRender(); }); });
+$('#pu_lump').addEventListener('change', puRender); $$('input[name=pu_vat_sel]').forEach(r => r.addEventListener('change', () => { if(radio('pu_vat_sel') !== 'incl') puPriceVat = false; puRender(); }));
+$('#pu_vat').addEventListener('change', () => { if(!$('#pu_vat').checked) puPriceVat = false; });   // (다시 그리기는 아래 공통 등록에서)
+$('#pu_cur').addEventListener('change', puRender);
+$('#btnPuReread').onclick = () => { puRead = ''; (puLink ? readUrl : readPo)(() => {}); };
+// 일반 ↔ 과제: 품목·거래처·사유는 그대로 두고 양식만 바꿈. 제목은 양식마다 달라 다시 만듦
+$$('input[name=pu_form]').forEach(r => r.addEventListener('change', () => {
+  if(puPj()) $$('input[name=pu_vat_sel]').forEach(x => x.checked = x.value === 'incl' && $('#pu_vat').checked);   // '미포함'은 사람이 직접 고르게 (필수 선택)
+  else $('#pu_vat').checked = radio('pu_vat_sel') === 'incl';
+  delete $('#pu_title').dataset.manual; puFormToggle(); puRender(); }));
 ['#pu_purpose', '#pu_project', '#pu_purpose_etc', '#pu_project_etc', '#pu_vat', '#pu_vendor', '#pu_contact', '#pu_phone', '#pu_email', '#pu_reason', '#pu_memo'].forEach(id => ['input', 'change'].forEach(ev => $(id).addEventListener(ev, puRender)));
 $$('input[name=pu_urgency],input[name=pu_sub]').forEach(r => r.addEventListener('change', puRender));
 $('#pu_title').addEventListener('input', () => { $('#pu_title').dataset.manual = $('#pu_title').value.trim() ? '1' : ''; puRender(); });
 $('#pu_due_all').addEventListener('change', () => { $$('#pu_items .due').forEach(i => i.value = $('#pu_due_all').value); puRender(); });
 $('#btnPuAddItem').onclick = () => { puItemRow({ due: $('#pu_due_all').value }); puRender(); };
-function resetPurchase(src = 'file'){ puDesc = ''; puSummary = []; puRead = ''; $('#puNew').classList.add('pre'); delete $('#pu_title').dataset.manual; poInfo = ''; fillPurchase({ items: [] }); setRadio('pu_src', src); puSrcToggle(); $('#pu_due_all').value = ''; $('#pu_url').value = ''; $('#pu_status').textContent = ''; }
+function resetPurchase(src = 'file'){ puDesc = ''; puSummary = []; puRead = ''; $('#puNew').classList.add('pre'); delete $('#pu_title').dataset.manual; poInfo = ''; fillPurchase({ items: [], form: radio('pu_form') }); setRadio('pu_src', src); puSrcToggle(); $('#pu_due_all').value = ''; $('#pu_url').value = ''; $('#pu_status').textContent = ''; }
 $('#btnNewPurchase').onclick = () => resetPurchase(radio('pu_src') || 'file');
 let poInfo = '';   // 발주서 카드 아래 줄 (읽는 중 / 읽은 결과)
 function renderPoChip(busy = false){
@@ -1323,23 +1387,28 @@ function renderPoChip(busy = false){
 function usePoFile(f){
   if(!f) return;
   if(!/\.(pdf|docx|xlsx|png|jpe?g|jfif|webp)$/i.test(f)) return alertErr('발주서는 PDF·워드(.docx)·엑셀(.xlsx)·이미지 파일이어야 해요.');
-  puFile = f; poInfo = '[✦ 자동 작성]을 누르면 읽어요'; puRead = ''; puLink = null; renderUrlCard(); $('#pu_url').value = ''; renderPoChip(); puRender();   // 발주서 파일과 제품 페이지는 둘 중 하나만
+  puFile = f; puPriceVat = false; poInfo = '[✦ 자동 작성]을 누르면 읽어요'; puRead = ''; puLink = null; renderUrlCard(); $('#pu_url').value = ''; renderPoChip(); puRender();   // 발주서 파일과 제품 페이지는 둘 중 하나만
 }
 let puRead = '';   // 마지막으로 읽은 발주서 파일·제품 주소 (같은 걸 다시 읽지 않음)
 /** 발주서·견적서 읽기 → 거래처·품목·구매 제품 내용 채우고 next() */
 function readPo(next){
   runJob('발주서 읽기', '/api/job/po-read', {path: puFile}, po => {
     puRead = puFile;
-    poInfo = `${po.vendor.name || '거래처 ?'} · 품목 ${po.items.length}건 · 합계 ${po.total === '' && po.supply === '' ? '?' : won(po.total || po.supply)}${po.vat > 0 ? ' (부가세 포함)' : ''}`;
-    const cur = purchaseData();
+    const cur = purchaseData(), st = po.vat_state || (po.vat > 0 ? 'incl' : ''), fx = (po.currency || 'KRW') !== 'KRW';
+    setPuCur(po.currency);
+    // 부가세 여부는 견적서에 적힌 대로: 부가세 금액 있음 → 포함 · '별도' → 미포함 · '포함가' → 포함(금액에서 떼어 냄) · 표시 없음 → 외화는 미포함(합계에 부가세가 없음), 원화 과제는 사람이 고름
+    const vatIn = st === 'incl' || (st === 'incl_price' && !fx) ? true : st === 'excl' || fx ? false : (puPj() ? cur.vat_included : false);
+    poInfo = `${po.vendor.name || '거래처 ?'} · 품목 ${po.items.length}건 · 합계 ${po.total === '' && po.supply === '' ? '?' : puMoney(po.total || po.supply)} (${st === 'incl' ? '부가세 포함' : st === 'excl' ? '부가세 별도' : st === 'incl_price' ? '부가세 포함가' : fx ? '부가세 표시 없음 → VAT 미포함' : '부가세 표시 없음'})`;
     fillPurchase({ ...cur, file: puFile, vendor: { ...cur.vendor, ...Object.fromEntries(Object.entries(po.vendor).filter(([k, v]) => v && k !== 'address')) },
       items: po.items.map(i => ({ ...i, due: $('#pu_due_all').value })),   // 문서의 납품·발송 예정일은 업체 날짜 → 납기 요청일자는 사람이 (선택)
-      vat_included: po.vat > 0, urgency: cur.urgency });   // 긴급도는 사람이 고름 (문서로 짐작하지 않음)
+      currency: po.currency, price_vat: st === 'incl_price' && !fx, vat_included: vatIn, urgency: cur.urgency });
+      // 긴급도는 사람이 고름 (문서로 짐작하지 않음)
     puSummary = po.summary || []; $('#pu_reason').value = withSummary($('#pu_reason').value); renderPoChip(); puRender();
     next();
   });
 }
-function puOnlineVatIn(){ return radio('pu_src') === 'url' && !(puLink && puLink.priceVat === 'excl'); }
+/** 줄 금액이 부가세 포함가인지: 온라인 판매가(VAT 별도 쇼핑몰 제외)·'부가세 포함'이라고 적힌 견적서. 외화는 아님 (해외 가격에서 국내 부가세를 떼지 않음) */
+function puOnlineVatIn(){ return puCur() === 'KRW' && (radio('pu_src') === 'url' ? !(puLink && puLink.priceVat === 'excl') : puPriceVat); }
 function puSrcToggle(){ const url = radio('pu_src') === 'url'; $('#po_drop').classList.toggle('hidden', url); $('#pu_urlbox').classList.toggle('hidden', !url);
   $('#pu_hero_t').textContent = url ? '제품 주소 넣고, 한 줄 쓰면 구매의뢰서 끝' : '발주서 올리고, 한 줄 쓰면 구매의뢰서 끝';
   $('#pu_hero_s').textContent = url ? '제품 페이지 주소를 넣으면 화면을 캡처하고 품목·가격·판매처 정보를 읽어 채워요. 무엇에 쓰려고 사는지 한 줄 쓰면 제목·사유를 써 드려요.' : '발주서·견적서를 올리면 거래처·품목·금액을 읽어 채워요. 무엇에 쓰려고 사는지 한 줄 쓰면 제목·사유를 써 드려요.'; }
@@ -1361,12 +1430,12 @@ function readUrl(next){
   const url = $('#pu_url').value.trim();
   runJob('제품 페이지 읽기', '/api/job/url-read', {url}, r => {
     puRead = url;
-    const cur = purchaseData();
-    puLink = { url: r.url, title: r.title, shot: r.shot, priceVat: r.price_vat, info: `${r.name || '제품 ?'} · ${r.unit_price === '' ? '가격 ?' : won(r.unit_price)}${r.vendor.name ? ' · ' + r.vendor.name : ''}` };
+    const cur = purchaseData(); setPuCur(r.currency);
+    puLink = { url: r.url, title: r.title, shot: r.shot, priceVat: r.price_vat, info: `${r.name || '제품 ?'} · ${r.unit_price === '' ? '가격 ?' : puMoney(r.unit_price, true)}${r.vendor.name ? ' · ' + r.vendor.name : ''}` };
     puFile = ''; poInfo = ''; renderPoChip();   // 둘 중 하나만
-    const item = { name: r.name, part_no: r.part_no, unit: r.unit, qty: r.qty, unit_price: r.unit_price, amount: r.unit_price === '' ? '' : Math.round(r.qty * r.unit_price), due: $('#pu_due_all').value, note: r.note || '' };
-    if(r.price_vat === 'excl') cur.vat_included = true;   // 'VAT 별도' 가격 → 합계는 부가세 더해서 VAT포함
-    fillPurchase({ ...cur, file: '', link: puLink, items: [...cur.items.filter(i => i.name), item], vendor: { name: cur.vendor.name || r.vendor.name, contact: cur.vendor.contact || r.vendor.name, phone: cur.vendor.phone || r.vendor.phone, email: cur.vendor.email || r.vendor.email },
+    const item = { name: r.name, part_no: r.part_no, unit: r.unit, qty: r.qty, unit_price: r.unit_price, amount: r.unit_price === '' ? '' : puFix(r.qty * r.unit_price), due: $('#pu_due_all').value, note: r.note || '' };
+    if(r.price_vat === 'excl' && puCur() === 'KRW') cur.vat_included = true;   // 'VAT 별도' 가격 → 합계는 부가세 더해서 VAT포함
+    fillPurchase({ ...cur, currency: r.currency, file: '', link: puLink, items: [...cur.items.filter(i => i.name), item], vendor: { name: cur.vendor.name || r.vendor.name, contact: cur.vendor.contact || r.vendor.name, phone: cur.vendor.phone || r.vendor.phone, email: cur.vendor.email || r.vendor.email },
       memo: cur.memo || r.note, vat_included: cur.vat_included });
     puSummary = r.summary || []; $('#pu_reason').value = withSummary($('#pu_reason').value); puRender();
     next();
@@ -1388,10 +1457,10 @@ async function puDraft(){
   if(!d.memo) { $('#pu_memo').focus(); return alertErr('무엇에 쓰려고 사는지 한 줄 메모를 적어 주세요. 그걸로 사유를 써요.'); }
   $('#pu_status').textContent = '사유 쓰는 중…'; $('#btnPuDraft').disabled = true;
   try {
-    const r = await rpc('/api/purchase/draft', { memo: d.memo, purpose: d.purpose === '기타' ? d.purpose_etc : d.purpose, project: puTag(), vendor: d.vendor.name, items: d.items });
+    const r = await rpc('/api/purchase/draft', { memo: d.memo, purpose: d.purpose === '기타' ? d.purpose_etc : d.purpose, project: puTag(), form: d.form, vendor: d.vendor.name, items: d.items });
     if(r.desc){ puDesc = r.desc; delete $('#pu_title').dataset.manual; }
     if(r.reason) $('#pu_reason').value = withSummary(r.reason);
-    puRender(); $('#pu_status').textContent = `제목과 구매 상세 사유를 썼어요${puSummary.length ? ' (아래에 구매 제품 내용)' : ''}. 읽어 보고 고치세요.${!d.purpose || !d.project ? ' 구매목적·프로젝트명은 직접 골라 주세요.' : ''}`;
+    puRender(); $('#pu_status').textContent = `제목과 구매 상세 사유를 썼어요${puSummary.length ? ' (아래에 구매 제품 내용)' : ''}. 읽어 보고 고치세요.${puPj() ? (puPjTag() && d.vat_included !== null ? '' : ' 과제명·연차와 부가세 여부를 확인해 주세요.') : !d.purpose || !d.project ? ' 구매목적·프로젝트명은 직접 골라 주세요.' : ''}`;
     if(typeof setFold === 'function') setFold('#puFold', true);   // 쓴 사유를 바로 보이게
   } catch(e){ $('#pu_status').textContent = ''; alertErr(e.message); }
   finally { $('#btnPuDraft').disabled = false; }
@@ -1415,16 +1484,19 @@ $('#btnPurchase').onclick = async () => {
   if(radio('pu_src') === 'url' ? !puLink : !puFile) need.push(radio('pu_src') === 'url' ? '제품 페이지 (주소를 넣고 [페이지 읽기])' : '발주서');
   if(!d.items.length) need.push('구매 요청 내역'); if(d.items.some(i => !i.name)) need.push('품명');
   if(d.items.some(i => i.unit_price === '' && i.amount === '')) need.push('단가 또는 금액 (0원이면 0)');   // 빈 칸이 0원으로 올라갔음
-  if(!d.purpose || (d.purpose === '기타' && !d.purpose_etc)) need.push('구매목적'); if(!d.project) need.push('프로젝트명'); else if(DETAIL_REQ.includes(d.project) && !d.project_etc) need.push(`세부 프로젝트명 (${d.project})`);
-  if(!d.vendor.name) need.push('거래처'); if(!d.reason.split(SUM_HEAD)[0].trim()) need.push('구매 상세 사유 (한 줄 메모 쓰고 [✦ 자동 작성])'); if(!d.title) need.push('제목');
+  const pj = d.form === 'project';
+  if(pj){ if(!d.project_name) need.push('과제명'); if(!Number(d.project_year.replace(/\D/g, ''))) need.push('과제 연차'); if(d.vat_included === null) need.push('부가세 여부'); }
+  else { if(!d.purpose || (d.purpose === '기타' && !d.purpose_etc)) need.push('구매목적'); if(!d.project) need.push('프로젝트명'); else if(DETAIL_REQ.includes(d.project) && !d.project_etc) need.push(`세부 프로젝트명 (${d.project})`); }
+  if(!d.vendor.name) need.push('거래처'); if(!d.reason.split(SUM_HEAD)[0].trim()) need.push('구매 상세 사유 (한 줄 메모 쓰고 [✦ 자동 작성])'); if(!d.title) need.push('제목'); else if(pj && puPjTag() && !pjTitleOk(d)) need.push(`제목 앞 ${puPjTag()}`);
   if(need.length){ $('#pu_err').textContent = '빠진 것: ' + need.join(', '); return; }
 
-  const supply = d.items.reduce((a, i) => a + (i.amount === '' ? i.qty * i.unit_price : i.amount), 0), total = d.vat_included && !d.price_vat ? supply + Math.floor(supply / 10) : supply;
+  const { rows, supply, vat, total } = puSums(d.items, d.vat_included, d.price_vat);
   const html = `<div class="cf-title">${escH(d.title)}</div>
-    <dl class="cf-grid"><dt>거래처</dt><dd>${escH([d.vendor.name, d.vendor.contact].filter((x, i, a) => x && a.indexOf(x) === i).join(' / '))}</dd><dt>구매목적</dt><dd>${escH(d.purpose === '기타' ? d.purpose_etc : d.purpose)}</dd><dt>프로젝트</dt><dd>${escH(puTag())}</dd><dt>긴급도</dt><dd>${escH(d.urgency)} · ${d.substitutable ? '대체 가능' : '대체 불가'}</dd><dt>첨부</dt><dd>${[d.file && escH(d.file.split(/[\\/]/).pop()), puLink && '제품 페이지 캡처'].filter(Boolean).join(', ') || '없음'}</dd></dl>
-    <table class="cf-tbl pu-cf"><colgroup><col><col style="width:64px"><col style="width:110px"><col style="width:92px"></colgroup><thead><tr><th>품명</th><th>수량</th><th class="n">공급가액</th><th>납기</th></tr></thead><tbody>${d.items.map(i => `<tr><td>${escH(i.name)}${i.part_no ? ' <span class="sub">' + escH(i.part_no) + '</span>' : ''}</td><td>${i.qty}${escH(i.unit)}</td><td class="n">${won(i.amount === '' ? i.qty * i.unit_price : i.amount)}</td><td>${escH(i.due || '-')}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="2">합계 (${d.vat_included ? 'VAT 포함' : 'VAT 미포함'})</td><td class="n">${won(total)}</td><td></td></tr></tfoot></table>`;
-  const warn = '<div class="cf-warn">⚠️ <b>시행자와 결재라인은 앱이 넣지 않아요.</b> 작성 창이 뜨면 이 결재 건에 맞게 <b>꼭 직접 선택</b>한 뒤 [상신]을 눌러 주세요.</div>';
-  if(!(await confirmSubmit({ title: '이대로 그룹웨어에 입력할까요?', html: html + warn, note: '본문·첨부·수신및참조까지 채워요. 시행자·결재라인 선택과 [상신]은 직접.' }))) return;
+    <dl class="cf-grid"><dt>거래처</dt><dd>${escH([d.vendor.name, d.vendor.contact].filter((x, i, a) => x && a.indexOf(x) === i).join(' / '))}</dd>${pj ? `<dt>양식</dt><dd>구매의뢰서(과제)</dd><dt>과제</dt><dd>${escH(puTag())}</dd><dt>공급가액·부가세</dt><dd>${puMoney(supply)} · ${puMoney(vat)}</dd>${d.lump && d.items.length > 1 ? '<dt>품목 표기</dt><dd>대표 품목 외 ○건 한 줄</dd>' : ''}<dt>긴급도</dt><dd>${escH(d.urgency)}</dd>` : `<dt>구매목적</dt><dd>${escH(d.purpose === '기타' ? d.purpose_etc : d.purpose)}</dd><dt>프로젝트</dt><dd>${escH(puTag())}</dd><dt>긴급도</dt><dd>${escH(d.urgency)} · ${d.substitutable ? '대체 가능' : '대체 불가'}</dd>`}<dt>첨부</dt><dd>${[d.file && escH(d.file.split(/[\\/]/).pop()), puLink && '제품 페이지 캡처'].filter(Boolean).join(', ') || '없음'}</dd></dl>
+    <table class="cf-tbl pu-cf"><colgroup><col><col style="width:64px"><col style="width:110px"><col style="width:92px"></colgroup><thead><tr><th>품명</th><th>수량</th><th class="n">공급가액</th><th>납기</th></tr></thead><tbody>${d.items.map((i, n) => `<tr><td>${escH(i.name)}${i.part_no ? ' <span class="sub">' + escH(i.part_no) + '</span>' : ''}</td><td>${i.qty}${escH(i.unit)}</td><td class="n">${puMoney(rows ? rows[n].amt : i.amount === '' ? i.qty * i.unit_price : i.amount)}</td><td>${escH(i.due || '-')}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="2">합계 (${d.vat_included ? 'VAT 포함' : 'VAT 미포함'})</td><td class="n">${puMoney(total)}</td><td></td></tr></tfoot></table>`;
+  const warn = pj ? '<div class="cf-warn">⚠️ 합의·수신및참조·시행자는 양식이 자동으로 지정해요. 작성 창에서 <b>맞는지 확인</b>하고, <b>결재라인은 직접 선택</b>한 뒤 [상신]을 눌러 주세요.</div>' : '<div class="cf-warn">⚠️ <b>시행자와 결재라인은 앱이 넣지 않아요.</b> 작성 창이 뜨면 이 결재 건에 맞게 <b>꼭 직접 선택</b>한 뒤 [상신]을 눌러 주세요.</div>';
+  const curWarn = puCurHint() ? `<div class="cf-warn">⚠️ 견적서 금액은 <b>${puCurHint()}</b> 로 보이는데 <b>원(KRW)</b>으로 입력돼요. 맞는지 확인해 주세요.</div>` : puCur() !== 'KRW' ? `<div class="cf-warn">💱 외화(${puCur()}) 견적이라 원으로 바꾸지 않고 <b>${puMoney(total)}</b> 그대로 입력해요.</div>` : '';
+  if(!(await confirmSubmit({ title: '이대로 그룹웨어에 입력할까요?', html: html + curWarn + warn, note: pj ? '본문과 첨부를 채워요. 결재라인 선택과 [상신]은 직접.' : '본문·첨부·수신및참조까지 채워요. 시행자·결재라인 선택과 [상신]은 직접.' }))) return;
   runJob('구매의뢰서 입력', '/api/job/purchase', {data: d}, () => { resetPurchase(); try { localStorage.removeItem('pu_draft'); } catch(e){ /* */ } $('#pu_status').textContent = '그룹웨어 작성 창에 채웠어요. 결재선을 확인하고 [상신]을 눌러 주세요.'; loadPurchaseList(); });   // 보낸 내용은 비움 (남아 있으면 다음에 그대로 또 보내짐)
 };
 

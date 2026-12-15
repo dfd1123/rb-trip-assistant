@@ -7,13 +7,14 @@
 const fillForm = (payload) => {
   const norm = s => (s || '').replace(/[\s\u200b\u00a0]/g, '');
   const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const bare = s => norm(s).replace(/[□■☐☑☒]/g, '');   // 라벨 비교는 글자 체크(□/■) 빼고
   const doc = document;
   const cells = () => Array.from(doc.querySelectorAll('td,th'));
   const result = { filled: [], missing: [] };
 
   const findLabel = (labels, nth = 1) => {   // nth: 같은 라벨이 여러 줄이면 n번째 (예: 출입 구역 '7층' 두 줄)
     for (const label of [].concat(labels)) {
-      const hit = cells().filter(td => norm(td.textContent) === norm(label))[nth - 1];
+      const hit = cells().filter(td => bare(td.textContent) === bare(label))[nth - 1];
       if (hit) return hit;
     }
     return null;
@@ -65,6 +66,19 @@ const fillForm = (payload) => {
     return found;
   };
 
+  // 글자로 된 체크 (□/■): [{ text: 뒤 글자, set(on) }]
+  const glyphOptions = (td) => {
+    const w = doc.createTreeWalker(td, NodeFilter.SHOW_TEXT), out = [];
+    let n;
+    while ((n = w.nextNode())) for (let i = 0; i < n.textContent.length; i++) {
+      const c = n.textContent[i], node = n, at = i;
+      if (/[□■☐☑☒]/.test(c)) out.push({ text: '', set: on => { const t = node.textContent; node.textContent = t.slice(0, at) + (/[□■]/.test(c) ? (on ? '■' : '□') : (on ? '☑' : '☐')) + t.slice(at + 1); } });
+      else if (out.length) out[out.length - 1].text += c;
+    }
+    return out.map(o => ({ ...o, text: norm(o.text) }));
+  };
+  const boxOptions = td => optionTexts(td).map(({ el, text }) => ({ text, set: on => { el.checked = on; if (on) el.setAttribute('checked', 'checked'); else el.removeAttribute('checked'); } }));
+
   // 빈칸 채우기: 칸 안 첫 '(   )'(공백만 든 괄호) 또는 '____' 를 글자로. 괄호는 남김
   const fillBlank = (td, text) => {
     const w = doc.createTreeWalker(td, NodeFilter.SHOW_TEXT);
@@ -89,7 +103,17 @@ const fillForm = (payload) => {
   }
 
   for (const f of payload.fields || []) {
-    const name = [].concat(f.label || f.option)[0];
+    const name = [].concat(f.label || f.option || f.name)[0];
+    if (f.pick) {   // 여럿 중 하나 고르기 — 칸이 나뉘어 있어도(긴급도 두 줄), 체크가 □/■ 글자여도 됨. 고른 것만 켜고 나머지는 끔
+      const want = norm(f.pick), all = f.options.map(norm);
+      let hit = false;
+      for (const td of cells().filter(c => !c.querySelector('td,th'))) for (const o of [...boxOptions(td), ...glyphOptions(td)]) {
+        if (!all.some(x => o.text.startsWith(x))) continue;
+        const on = o.text.startsWith(want); o.set(on); if (on) hit = true;
+      }
+      (hit ? result.filled : result.missing).push(hit ? f.name : `${f.name}:${f.pick}`);
+      continue;
+    }
     if (!f.label && f.option) {   // 라벨 칸 없는 체크박스 줄 (예: 촬영/녹음 '☐해당없음 ☐사진 촬영 필요 …'): 체크박스 뒤 글자로 그 칸을 찾아 그것만 체크
       const want = norm(f.option);
       const hit = cells().map(td => ({ td, opt: optionTexts(td).find(o => o.text.startsWith(want)) })).find(x => x.opt);
@@ -139,6 +163,13 @@ const fillForm = (payload) => {
       const headRow = head.parentElement;
       const tbody = headRow.parentElement;
       let row = headRow.nextElementSibling;
+      // 데이터 줄에 세로로 합친 칸(거래처 한 칸에 품목 여러 줄)이 있으면 풀어서 줄마다 칸 수를 머리 행과 같게 — 안 풀면 둘째 줄부터 칸이 밀림
+      const width = r => Array.from(r.children).map(c => c.colSpan).join(',');
+      for (let r = row; r && width(r) === width(headRow); r = r.nextElementSibling) Array.from(r.children).forEach((c, i) => {
+        const span = c.rowSpan; if (span <= 1) return;
+        c.rowSpan = 1;
+        for (let k = 1, below = r.nextElementSibling; k < span && below; k++, below = below.nextElementSibling) { const copy = c.cloneNode(true); setText(copy, ''); below.insertBefore(copy, below.children[i] || null); }
+      });
       t.rows.forEach((vals, i) => {
         // 빈 행이 모자라면: 합계 행 앞에 바로 위 행을 복제해 끼움, 합계 행이 없으면 맨 뒤에.
         // 합계 행 = 머리 행과 칸 구조(칸 수·합친 칸)가 다른 행. 실제 보고서 일정 표는 데이터 행도 '세부 활동'이 2칸 합쳐져 있어 colspan 만으론 못 가름
@@ -219,15 +250,31 @@ function reportPayload(r) {
 
 /** 구매의뢰서 본문 (실제 양식 HTML: test/fixtures/purchase_body.html) */
 function purchasePayload(p, { shotDataUrl = '' } = {}) {
-  const won = n => Math.round(Number(n) || 0).toLocaleString('ko-KR');
+  const { moneyText } = require('./rules'), cur = p.currency || 'KRW', krw = cur === 'KRW';
+  const won = n => moneyText(n, cur), unit = n => moneyText(n, cur, { unit: true });   // 원화 "4,380" · 외화 "USD 4,380.00" (원으로 바꾸지 않고 단위 표현)
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const dues = [...new Set(p.items.map(i => i.due).filter(Boolean))];
   // 제품 페이지로 올리는 경우: 사유 칸에 링크 + 페이지 캡처 + 글 (캡처 파일은 첨부로도)
   const reasonField = p.link
     ? { label: '구매 상세 사유', html: `<p><span style="font-size:10pt;"><a href="${esc(p.link.url)}" target="_blank">${esc(p.link.title || p.link.url)}</a></span></p>${shotDataUrl ? `<p style="margin:6px 0;"><img src="${shotDataUrl}" style="max-width:100%;display:block;" alt="제품 페이지" /></p><p><br /></p>` : ''}<p style="margin-top:8px;"><span style="font-size:10pt;">${esc(p.reason).replace(/\r?\n/g, '<br />')}</span></p>` }
     : { label: '구매 상세 사유', text: p.reason };
+  if (p.form === 'project') return {   // 구매의뢰서(과제): 구매목적·프로젝트명·대체 가능 여부 칸이 없고, 부가세가 줄마다 (test/fixtures/purchase_project_body.html)
+    fields: [
+      { name: '부가세 여부', options: ['VAT포함', 'VAT미포함'], pick: p.vat_included ? 'VAT포함' : 'VAT미포함' },
+      { label: ['합계', '합계금액'], text: won(p.total) },   // 숫자만 ('원' 안 붙임). 외화는 단위 표현
+      reasonField,
+      { name: '긴급도', options: ['긴급', '일반'], pick: p.urgency },
+      { label: '납기 요청일자', text: p.due_text },
+      { label: '담당자', text: p.vendor.contact || p.vendor.name },
+      { label: '연락처', text: p.vendor.phone },
+      { label: '이메일', text: p.vendor.email },
+    ],
+    // 거래처 · 품명(규격·비고는 괄호로 — 비고 칸이 없음) · 단위 · 수량(중량) · 단가 · 공급가액 · 부가세
+    table: { header: '거래처', rows: p.items.map(i => { const extra = [i.part_no, i.note].filter(x => x && !i.name.includes(x)).join(', ');
+      return [p.vendor.name, extra ? `${i.name} (${extra})` : i.name, i.unit, String(i.qty), unit(i.unit_price), won(i.amount), won(i.vat)]; }) },
+  };
   const fields = [
-    { label: '합계금액(VAT포함VAT미포함)', text: `${won(p.total)}원`, checkLabel: [p.vat_included ? 'VAT포함' : 'VAT미포함'] },
+    { label: '합계금액(VAT포함VAT미포함)', text: `${won(p.total)}${krw ? '원' : ''}`, checkLabel: [p.vat_included ? 'VAT포함' : 'VAT미포함'] },
     { label: '구매목적', check: [p.purpose], ...(p.purpose === '기타' ? { replace: ['__________________', p.purpose_etc] } : {}) },
     { label: '프로젝트명', check: [p.project], ...(p.project === '기타' ? { input: p.project_etc } : {}) },
     reasonField,
@@ -239,7 +286,7 @@ function purchasePayload(p, { shotDataUrl = '' } = {}) {
     { label: '이메일', text: p.vendor.email },
   ];
   // 구매 요청 내역: 거래처 · 품번(목록 순서 1,2,3) · 품명(규격·모델은 괄호로) · 단위 · 발주수량 · 단가 · 공급가액 · 비고(납기 요청일자)
-  const table = { header: '거래처', rows: p.items.map((i, n) => [p.vendor.name, String(n + 1), i.part_no && !i.name.includes(i.part_no) ? `${i.name} (${i.part_no})` : i.name, i.unit, String(i.qty), won(i.unit_price), won(i.amount), [i.due && `납기 ${i.due}`, i.note].filter(Boolean).join(' / ')]) };   // 비고 = 납기 요청일 + 비고
+  const table = { header: '거래처', rows: p.items.map((i, n) => [p.vendor.name, String(n + 1), i.part_no && !i.name.includes(i.part_no) ? `${i.name} (${i.part_no})` : i.name, i.unit, String(i.qty), unit(i.unit_price), won(i.amount), [i.due && `납기 ${i.due}`, i.note].filter(Boolean).join(' / ')]) };   // 비고 = 납기 요청일 + 비고
   return { fields, table };
 }
 

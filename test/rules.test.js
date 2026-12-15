@@ -466,11 +466,86 @@ test('구매의뢰서 입력 검증: 납기 필수, 합계는 VAT 포함이면 1
   assert.equal(R.parsePurchase({ ...base, items: [{ ...base.items[0], amount: 0 }] }).items[0].amount, 0);   // 0 도 그대로
   assert.equal(R.parsePurchase({ ...base, items: [{ ...base.items[0], due: '' }] }).items[0].due, '');   // 납기는 선택
   assert.throws(() => R.parsePurchase({ ...base, project: '기타' }), /세부 프로젝트명/);
-  assert.throws(() => R.parsePurchase({ ...base, project: '정부과제' }), /세부 프로젝트명/);
-  assert.equal(R.parsePurchase({ ...base, project: '정부과제', project_etc: '핵심부품 국산화' }).title, '[구매의뢰서 - 핵심부품 국산화] 모션 컨트롤러 구매 요청의 건');
   assert.equal(R.parsePurchase({ ...base, project_etc: 'KAI 정비 3차' }).title, '[구매의뢰서 - KAI 정비 3차] 모션 컨트롤러 구매 요청의 건');
   assert.throws(() => R.parsePurchase({ ...base, items: [] }), /비어/);
   assert.equal(R.purchaseTitle('', '무선 LAN 안테나'), '[구매의뢰서] 무선 LAN 안테나 구매 요청의 건');
+});
+
+/* 구매의뢰서(과제): 연구기획운영팀 공지 2026-12 */
+const PJ = { form: 'project', project_name: '휴머노이드', project_year: '2', vendor: { name: '대진금속', contact: '임용철' }, vat_included: true, reason: '사유', file: '/x/po.pdf',
+  items: [{ name: 'AL6061(4면)', unit: 'KG', qty: 78.7, unit_price: 9739, amount: 766470, due: '2026-12-11' }, { name: 'AL6061(봉재)', unit: 'KG', qty: 10.7, unit_price: 8794, amount: 94100, due: '2026-12-11' }] };
+test('구매의뢰서(과제): 제목 [과제명 0차], 구매목적·프로젝트명 없이도 됨, 줄마다 부가세', () => {
+  const p = R.parsePurchase(PJ);
+  assert.equal(p.form, 'project');
+  assert.equal(p.title, '[휴머노이드 2차] AL6061(4면) 외 1건 구매의 건');
+  assert.deepEqual(p.items.map(i => i.vat), [76647, 9410]);   // 공지 예시 금액
+  assert.deepEqual([p.supply, p.vat, p.total], [860570, 86057, 946627]);
+  assert.equal(R.parsePurchase({ ...PJ, vat_included: false }).total, 860570);
+  assert.throws(() => R.parsePurchase({ ...PJ, vat_included: undefined }), /부가세 여부/);   // 필수 선택
+  assert.throws(() => R.parsePurchase({ ...PJ, project_name: '' }), /과제명/);
+  for (const y of ['', '0', '2026']) assert.throws(() => R.parsePurchase({ ...PJ, project_year: y }), /연차/);
+  assert.equal(R.parsePurchase({ ...PJ, project_year: '2차' }).title, p.title);
+  assert.equal(R.parsePurchase({ ...PJ, project_name: '휴머노이드 2차', project_year: '' }).title, p.title);   // 과제명에 연차까지 적은 경우
+  assert.throws(() => R.parsePurchase({ ...PJ, project_name: '휴머노이드 2차', project_year: '1' }), /연차 1차가 달라요/);   // '[휴머노이드 2차 1차]' 가 되지 않게
+  assert.equal(R.parsePurchase({ ...PJ, title: '[휴머노이드 2차] 로봇 구동부 제작용 부품 구매의 건' }).title, '[휴머노이드 2차] 로봇 구동부 제작용 부품 구매의 건');
+  assert.throws(() => R.parsePurchase({ ...PJ, title: '[휴머노이드 1차] 부품 구매의 건' }), /제목은 \[휴머노이드 2차\]/);
+});
+test('구매의뢰서(과제): 줄 부가세 합 = 전체 부가세(원 단위 버림), 직접 고친 부가세·할인 줄·온라인 판매가', () => {
+  const V = (items, more = {}) => { const p = R.parsePurchase({ ...PJ, items, ...more }); return [p.items.map(i => [i.amount, i.vat]), p.total]; };
+  assert.deepEqual(V([{ name: 'a', amount: 15 }, { name: 'b', amount: 15 }]), [[[15, 1], [15, 2]], 33]);   // 줄마다 버리면 2원, 합계로는 3원
+  assert.deepEqual(V([{ name: 'a', amount: 1000, vat: 0 }, { name: 'b', amount: 1000 }]), [[[1000, 0], [1000, 100]], 2100]);   // 면세 줄
+  assert.deepEqual(V([{ name: 'a', amount: 10000 }, { name: '할인', amount: -1000 }]), [[[10000, 1000], [-1000, -100]], 9900]);
+  assert.deepEqual(V([{ name: 'a', qty: 2, unit_price: 5500 }], { file: '', link: { url: 'https://shop.example/x' } }), [[[10000, 1000]], 11000]);   // 판매가에서 부가세를 떼어 냄
+  assert.equal(R.parsePurchase({ ...PJ, items: [{ name: 'a', qty: 2, unit_price: 5500 }], file: '', link: { url: 'https://shop.example/x' } }).items[0].unit_price, 5000);
+});
+test('구매의뢰서(과제): 대표 품목 외 ○건 한 줄로', () => {
+  const p = R.parsePurchase({ ...PJ, lump: true });
+  assert.deepEqual(p.items.map(i => [i.name, i.unit, i.qty, i.unit_price, i.amount, i.vat]), [['AL6061(4면) 외 1건', '식', 1, 860570, 860570, 86057]]);
+  assert.deepEqual([p.title, p.total], ['[휴머노이드 2차] AL6061(4면) 외 1건 구매의 건', 946627]);
+  assert.equal(R.parsePurchase({ ...PJ, lump: true, items: PJ.items.slice(0, 1) }).items[0].unit, 'KG');   // 한 품목이면 그대로
+});
+test('구매의뢰서(과제) 본문: 새 양식 칸만, 합계는 숫자만, 납기·담당자', () => {
+  const { purchasePayload } = require('../src/engine/editorFill');
+  const pl = purchasePayload(R.parsePurchase(PJ)), by = l => pl.fields.find(f => [].concat(f.label || f.name)[0] === l);
+  assert.deepEqual(pl.table.rows[0], ['대진금속', 'AL6061(4면)', 'KG', '78.7', '9,739', '766,470', '76,647']);
+  assert.equal(by('합계').text, '946,627');
+  assert.equal(by('부가세 여부').pick, 'VAT포함'); assert.equal(by('긴급도').pick, '일반');
+  assert.equal(by('납기 요청일자').text, '2026. 12. 11'); assert.equal(by('담당자').text, '임용철');
+  for (const gone of ['구매목적', '프로젝트명', '대체 가능 여부']) assert.equal(by(gone), undefined);
+});
+test('구매 외화: 소수점·통화 단위 그대로, 원화로 안 바뀜 (Arrow 견적 USD 87.60 × 50 이 4,380원으로 올라감 — 2026-12-13)', () => {
+  const { purchasePayload } = require('../src/engine/editorFill');
+  const items = [{ name: 'DC-DC 모듈', unit: 'EACH', qty: 50, unit_price: 87.6, amount: 4380 }];
+  const total = pl => pl.fields.find(f => /^합계/.test([].concat(f.label || '')[0])).text;
+  const n = R.parsePurchase({ vendor: { name: 'ARROW' }, purpose: '생산 운영', project: 'KAI', currency: 'USD', items, vat_included: false, reason: 'r', file: '/x.pdf' });
+  assert.deepEqual([n.currency, n.items[0].unit_price, n.total], ['USD', 87.6, 4380]);
+  assert.deepEqual(purchasePayload(n).table.rows[0].slice(4, 7), ['50', 'USD 87.60', 'USD 4,380.00']); assert.equal(total(purchasePayload(n)), 'USD 4,380.00');
+  const p = R.parsePurchase({ ...PJ, currency: 'USD', items, vat_included: false });
+  assert.deepEqual(purchasePayload(p).table.rows[0].slice(3), ['50', 'USD 87.60', 'USD 4,380.00', 'USD 0.00']);   // 미포함이면 10% 를 지어내지 않음
+  assert.equal(total(purchasePayload(p)), 'USD 4,380.00');
+  const v = R.parsePurchase({ ...PJ, currency: 'USD', items, vat_included: true }); assert.deepEqual([v.vat, v.total], [438, 4818]);   // 포함을 고르면 10%
+  const c = R.parsePurchase({ ...PJ, currency: 'USD', vat_included: true, items: [{ name: 'a', qty: 3, unit_price: '0.01235' }, { name: 'b', qty: 3, unit_price: '$1,234.56' }] });
+  assert.deepEqual(c.items.map(i => [i.unit_price, i.amount]), [[0.01235, 0.04], [1234.56, 3703.68]]); assert.deepEqual([c.supply, c.vat, c.total], [3703.72, 370.37, 4074.09]);   // 부동소수점 찌꺼기 없음
+  assert.equal(R.parsePurchase({ ...PJ, currency: 'USD', vat_included: false, items: [{ name: 'a', qty: 50, unit_price: '', amount: 4380 }] }).items[0].unit_price, 87.6);
+  assert.equal(R.parsePurchase(PJ).currency, 'KRW');
+  assert.throws(() => R.parsePurchase({ ...PJ, items: [{ name: 'a', qty: 1, unit_price: 87.6 }] }), /금액은 숫자/);   // 원화에 소수점은 그대로 막음
+  assert.throws(() => R.parsePurchase({ ...PJ, currency: '달러' }), /통화/);
+  const web = R.parsePurchase({ ...PJ, currency: 'USD', vat_included: false, file: '', link: { url: 'https://shop.example/x' }, items });
+  assert.deepEqual([web.price_vat, web.supply], [false, 4380]);   // 해외 쇼핑몰 가격에서 국내 부가세를 떼지 않음
+});
+test('발주서 읽기: 통화·소수점과 부가세 표시(포함·별도·표시 없음)를 그대로', async () => {
+  const AI = require('../src/engine/ai'), real = global.fetch;
+  const read = async j => { global.fetch = async () => { const b = { content: [{ type: 'text', text: JSON.stringify({ vendor: { name: 'v' }, ...j }) }] }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; };
+    try { return await AI.readPurchaseOrder({ provider: 'anthropic', key: 'k' }, null, 'x'); } finally { global.fetch = real; } };
+  const usd = await read({ currency: 'USD', items: [{ name: 'DC-DC', qty: 50, unit_price: 87.6, amount: 4380 }], supply: 4380, vat: 0, total: 4380, vat_note: '' });
+  assert.deepEqual([usd.currency, usd.items[0].unit_price, usd.items[0].amount, usd.vat_state], ['USD', 87.6, 4380, '']);
+  const krw = { items: [{ name: 'a', qty: 1, unit_price: 1000.4, amount: 1000 }], supply: 1000 };
+  assert.deepEqual([(await read({ ...krw, vat: 100, total: 1100 })).vat_state, (await read({ ...krw, vat: 0, vat_note: '별도' })).vat_state, (await read({ ...krw, vat: 0, vat_note: '포함' })).vat_state], ['incl', 'excl', 'incl_price']);
+  const k = await read(krw); assert.deepEqual([k.currency, k.items[0].unit_price], ['KRW', 1000]);
+});
+test('정부과제는 예전 구매의뢰서로 못 올림 → 구매의뢰서(과제)', () => {
+  assert.throws(() => R.parsePurchase({ ...PJ, form: 'normal', purpose: '생산 운영', project: '정부과제', project_etc: '핵심부품 국산화' }), /구매의뢰서\(과제\)/);
+  assert.ok(!R.PURCHASE_PROJECTS.includes('정부과제'));
 });
 
 test('워드·엑셀 발주서 글자 뽑기', () => {

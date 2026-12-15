@@ -443,6 +443,9 @@ function builtinAi() {
   const key = process.env.GEMINI_API_KEY || (() => { try { return require('./engine/builtin-key.json').key; } catch (e) { return ''; } })();
   return key ? { provider: 'gemini', model: '', key } : null;
 }
+/** Gemini(기본값)인데 팀 공용 키가 없는 실행 — 개발 실행(yarn dev)이나 키 없이 만든 빌드. 화면은 '키를 비워 두면 팀 공용 키'라고 해 놓고 키를 넣으라고만 했음 (2026-12-13) */
+const noTeamKey = cfg => (!cfg.aiProvider || cfg.aiProvider === 'gemini') && !builtinAi() ? '이 실행에는 팀 공용 Gemini 키가 들어 있지 않아요 (설치본에만 내장돼요). 설정에 개인 Gemini 키를 넣거나, 개발 실행이면 .env 에 GEMINI_API_KEY 를 넣고 다시 켜 주세요.' : '';
+const needAi = (cfg, msg) => noTeamKey(cfg) ? msg.replace('설정 › AI 문장 작성에서 Gemini 를 골라 주세요.', noTeamKey(cfg)) : msg;
 function aiSettings(cfg) {
   if (cfg.aiProvider === 'none') return null;                       // 설정에서 '사용 안 함'을 고른 경우
   // 모델 칸은 그걸 넣은 AI 에만 (Claude Code 용 'sonnet' 이 Gemini 로 바꾼 뒤에도 남아 Gemini 에 'sonnet' 을 보낼 뻔 — 2026-11-04). 표시 없는 예전 값은 안 씀
@@ -466,7 +469,7 @@ const fxKey = () => (process.env.OPEN_API_KEY || (() => { try { return require('
 // 네이버 지역 검색 키 (출장지 자동완성·좌표): 개발 중엔 .env, 배포본엔 builtin-key.json (팀 공용)
 const naverKeys = () => { const b = (() => { try { return require('./engine/builtin-key.json'); } catch (e) { return {}; } })(); const id = (process.env.NAVER_CLIENT_ID || b.naverId || '').trim(), secret = (process.env.NAVER_CLIENT_SECRET || b.naverSecret || '').trim(); return id && secret ? { id, secret } : null; };
 const publicConfig = c => { const { aiKeyEnc, gwPwEnc, ...rest } = c; const own = Boolean(aiKeyEnc) && (!c.aiKeyFor || c.aiKeyFor === c.aiProvider);   // 이 회사에 쓸 개인 키가 있는지
-  return { ...rest, fxKeySet: Boolean(fxKey()), placesOn: Boolean(naverKeys()), aiKeySet: own || Boolean(aiSettings(c)), aiBuiltin: !own && Boolean(aiSettings(c)), gwSaved: Boolean(c.gwId && gwPwEnc) }; };
+  return { ...rest, fxKeySet: Boolean(fxKey()), placesOn: Boolean(naverKeys()), aiKeySet: own || Boolean(aiSettings(c)), aiBuiltin: !own && Boolean(aiSettings(c)), aiTeamKey: Boolean(builtinAi()), gwSaved: Boolean(c.gwId && gwPwEnc) }; };
 
 /** 한 줄 메모 → 신청서. AI 가 있으면 문장/추론은 AI, 금액·출장지 이름은 항상 규칙. */
 /** 한 줄 자동 작성은 템플릿이 있으니 AI 를 오래 기다리지 않는다 (AI 시간 초과 45초 × 모델 2개 = 90초 동안 '작성 중…' 이던 문제) */
@@ -583,7 +586,7 @@ async function route(p, body = {}) {
       return publicConfig(store.saveConfig(patch));
     }
     case '/api/ai/test': {
-      const ai = aiSettings(cfg); if (!ai) throw new Error('AI 제공사와 키를 먼저 저장해 주세요.');
+      const ai = aiSettings(cfg); if (!ai) throw new Error(noTeamKey(cfg) || 'AI 제공사와 키를 먼저 저장해 주세요.');
       const t = await AI.complete(ai, '한 단어로만 답해: 준비됐어?'); return { reply: String(t).trim().slice(0, 60) };
     }
     case '/api/quick': return quick(String(body.memo || ''));
@@ -665,18 +668,18 @@ async function route(p, body = {}) {
       return { memo: [md, r.memo || r.vendor].filter(Boolean).join(' '), people: r.people || 0, date: r.date || '', meal: r.meal || '' };
     }
     case '/api/job/po-read': {   // 발주서(PDF·이미지) 1개 → AI 가 거래처·품목·금액 읽기
-      const ai = aiSettings(cfg); if (!ai) throw new Error('발주서 읽기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.');
+      const ai = aiSettings(cfg); if (!ai) throw new Error(needAi(cfg, '발주서 읽기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
       const f = String(body.path || ''), ext = path.extname(f).slice(1).toLowerCase(), mime = PROOF_MIME[ext], office = ext === 'docx' || ext === 'xlsx';
       if (!mime && !office) throw new Error('발주서는 PDF·이미지·워드(.docx)·엑셀(.xlsx) 파일이어야 해요.');
       assertFilesExist([f], '발주서');
       return startJob('po-read', async env => {
         env.log(`발주서 읽는 중: ${path.basename(f)}`);
         const po = office ? await AI.readPurchaseOrder(ai, null, require('./engine/office').officeText(f)) : await AI.readPurchaseOrder(ai, { mime, data: require('fs').readFileSync(f).toString('base64') });
-        env.log(`거래처 ${po.vendor.name || '?'} · 품목 ${po.items.length}건 · 합계 ${po.total === '' ? '?' : po.total.toLocaleString('ko-KR')}원`); return { ...po, file: f };
+        env.log(`거래처 ${po.vendor.name || '?'} · 품목 ${po.items.length}건 · 합계 ${po.total === '' ? '?' : R.moneyText(po.total, po.currency) + (po.currency === 'KRW' ? '원' : '')}`); return { ...po, file: f };
       }, body.title);
     }
     case '/api/job/url-read': {   // 제품 페이지 주소 → 숨긴 창에서 열어 캡처·글자 → AI 가 품목·가격·판매처
-      const ai = aiSettings(cfg); if (!ai) throw new Error('페이지 읽기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.');
+      const ai = aiSettings(cfg); if (!ai) throw new Error(needAi(cfg, '페이지 읽기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
       const url = String(body.url || '').trim(); if (!/^https?:\/\//i.test(url)) throw new Error('주소는 http:// 또는 https:// 로 시작해야 해요.');
       return startJob('url-read', async env => {
         env.log(`페이지 여는 중: ${url}`);
@@ -704,21 +707,21 @@ async function route(p, body = {}) {
           fs.writeFileSync(shot, (await w.webContents.capturePage()).toPNG());
           env.log('캡처 완료 · AI 가 읽는 중');
           const r = await AI.readProductPage(ai, { url, title: info.title, text: info.text, shot: { mime: 'image/png', data: fs.readFileSync(shot).toString('base64') } });
-          env.log(`${r.name || '제품 ?'} · ${r.unit_price === '' ? '?' : r.unit_price.toLocaleString('ko-KR')}원 · 판매처 ${r.vendor.name || '?'}`);
+          env.log(`${r.name || '제품 ?'} · ${r.unit_price === '' ? '?' : R.moneyText(r.unit_price, r.currency, { unit: true }) + (r.currency === 'KRW' ? '원' : '')} · 판매처 ${r.vendor.name || '?'}`);
           return { ...r, url, title: info.title, shot };
         } finally { done = true; try { dbg.detach(); } catch (e) { /* */ } if (!w.isDestroyed()) w.destroy(); }
       }, body.title);
     }
     case '/api/purchase/draft': {   // 메모 + 발주 내용 → 제목 설명·구매 상세 사유
-      const ai = aiSettings(cfg); if (!ai) throw new Error('자동 작성은 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.');
-      return AI.draftPurchase(ai, { memo: String(body.memo || ''), purpose: String(body.purpose || ''), project: String(body.project || ''), vendor: String(body.vendor || ''), items: Array.isArray(body.items) ? body.items : [] });
+      const ai = aiSettings(cfg); if (!ai) throw new Error(needAi(cfg, '자동 작성은 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
+      return AI.draftPurchase(ai, { memo: String(body.memo || ''), purpose: String(body.purpose || ''), project: String(body.project || ''), form: body.form === 'project' ? 'project' : '', vendor: String(body.vendor || ''), items: Array.isArray(body.items) ? body.items : [] });
     }
     case '/api/purchase/title': return { title: R.purchaseTitle(String(body.tag || ''), String(body.desc || '')) };
     case '/api/job/purchase-list': return startJob('purchase-list', env => runner.runPurchaseList(env, { from: String(body.from || ''), to: String(body.to || '') }), body.title);
     case '/api/purchase/forget': store.removePurchase(String(body.created || '')); return { ok: true };
     case '/api/job/purchase': { const pu = R.parsePurchase(body.data); assertFilesExist([pu.file].filter(Boolean), '발주서'); return startJob('purchase', env => runner.runPurchase(env, body.data), body.title); }   // 보관·상신은 사람이
     case '/api/visitor/draft': {   // 한 줄 메모 → 방문객 신청 칸
-      const ai = aiSettings(cfg); if (!ai) throw new Error('자동 채우기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요. (직접 입력은 그대로 돼요)');
+      const ai = aiSettings(cfg); if (!ai) throw new Error(needAi(cfg, '자동 채우기는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요. (직접 입력은 그대로 돼요)'));
       return AI.draftVisitor(ai, String(body.memo || '').slice(0, 1000));
     }
     case '/api/visitor/pledge': {   // 유형 B·C 보안 준수 서약서: 인쇄 창을 바로 띄움 (파일로 원하면 인쇄 창의 PDF로 저장). 매수 = 방문 인원
@@ -741,7 +744,7 @@ async function route(p, body = {}) {
     case '/api/job/visitor': { R.parseVisitor(body.data || {}); return startJob('visitor', env => runner.runVisitor(env, body.data), body.title); }   // 결재선·상신은 사람이
     case '/api/job/receipts': {   // 영수증·증빙 여러 개 → AI 가 예산과목·금액·날짜 분류
       const ai = aiSettings(cfg);
-      if (!ai) throw new Error('영수증 자동 분류는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.');
+      if (!ai) throw new Error(needAi(cfg, '영수증 자동 분류는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
       return startJob('receipts', env => readReceipts(env, ai, (body.paths || []).map(String), String(body.period || '')), body.title);
     }
     case '/api/places': {   // 출장지 자동완성 (네이버 지역 검색). 키가 없으면 items: null
