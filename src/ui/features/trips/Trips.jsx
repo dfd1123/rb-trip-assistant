@@ -4,7 +4,7 @@ import { jobUi } from '../../lib/job';
 import { dropHead } from '../../lib/format';
 import { act, useAction } from '../../lib/ui';
 import { useShown, useTabEnter } from '../../lib/router';
-import { Btn, DateRange, GuideBtn, Link, Pill } from '../../components/bits';
+import { Btn, DateRange, GuideBtn, Link, Pill, RefreshIcon } from '../../components/bits';
 import { TripTabs } from '../../components/extras';
 import { Report } from './Report';
 import { useReport } from './useReport';
@@ -21,7 +21,7 @@ export default function Trips() {
     <div className={`card list${rp.open ? ' hidden' : ''}`} id="tripList">
       <div className="inline" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}><div><h2 style={{ margin: 0 }}>신청한 출장 <Via /></h2>
         <p className="sub" style={{ margin: '2px 0 0' }}>출장마다 지금 상태와 다음에 할 일만 보여 줘요. 다 끝난 출장은 숨겨요.</p></div>
-        <span className="inline" style={{ gap: 6, flex: 'none' }}><GuideBtn k="trips" /><Btn small id="btnGwList" title="그룹웨어에서 다시 읽기" disabled={lock} onClick={() => readGw(range.range)}><span id="gwRefreshIcon" className={lock ? 'on' : undefined} style={{ display: 'inline-block' }}>↻</span> 새로고침</Btn></span></div>
+        <span className="inline" style={{ gap: 6, flex: 'none' }}><GuideBtn k="trips" /><Btn small id="btnGwList" title="그룹웨어에서 다시 읽기" disabled={lock} onClick={() => readGw(range.range)}><RefreshIcon on={lock} size={14} /> 새로고침</Btn></span></div>
       <DateRange id="gwRange" title="조회 기간 (기본 최근 3개월, 최대 1년)" months={range.months} onMonths={range.pick} from={{ id: 'gwFrom', ...range.from }} to={{ id: 'gwTo', ...range.to }} />
       <List range={range.range} />
     </div>

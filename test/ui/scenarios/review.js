@@ -33,6 +33,11 @@ module.exports = {
     await t.click('#rvRules'); await t.snap('검토 기준'); await t.set('#rvRText', '새 기준'); await t.click('#rvRSave'); await t.snap('기준 저장'); await t.click('#rvRules'); await t.snap('다시 열기'); await t.click('#rvRX');
     await t.click('.rv-it[data-id="103"]'); await t.click('#rvOne'); await t.snap('한 문서 다시 검토'); await t.click('#rvRun'); await t.snap('검토 중지');
     list = rows.filter(r => r.docId !== '103'); t.emit('review-changed', true); await t.settle(); await new Promise(r => setTimeout(r, 400)); await t.snap('처리한 문서가 빠지고 다음 문서');
+    const read = t.jobs['review-list']; t.jobs['review-list'] = { running: true };
+    const icon = async on => { if (await t.js(`!!document.querySelector('#rvReload .on')`) !== on) throw new Error(`새로고침 아이콘이 ${on ? '안 돎' : '안 멈춤'}`); };
+    await icon(false); await t.click('#rvReload'); await t.snap('목록 다시 읽는 중: 작업 창은 안 뜸'); await icon(true);
+    t.jobs['review-list'] = read; await t.reload(); await t.snap('읽는 중에 화면 새로고침: 작업 창은 안 뜸');
+    t.job().state = 'done'; await new Promise(r => setTimeout(r, 2500)); await t.settle(); await icon(false);
     allowed = false; await t.click('#rvReload'); await t.snap('회계팀이 아니면 숨김');
   },
 };

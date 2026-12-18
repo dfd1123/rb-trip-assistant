@@ -6,7 +6,7 @@ import { baseName, dropHead, fileIcon } from '../../lib/format';
 import { focusNow } from '../../lib/ui';
 import { go, useShown, useSub } from '../../lib/router';
 import { useSentList } from '../../lib/useSentList';
-import { Btn, CountTo, DropZone, Fold, GuideBtn, Link, Pill, Ready, Row, Seg, TypingArea, ViewTabs } from '../../components/bits';
+import { Btn, CountTo, DropZone, Fold, GuideBtn, Link, Pill, Ready, RefreshIcon, Row, Seg, TypingArea, ViewTabs } from '../../components/bits';
 import { options } from '../../components/options';
 import { projectNames } from '../../components/MetaDialog';
 import { usePurchase } from './usePurchase';
@@ -117,9 +117,9 @@ const Vendor = ({ pu: { f } }) => <div className="card"><h2>거래처 정보</h2
 
 /** 그룹웨어에 올라간 구매의뢰서와 결재 상태 */
 function History({ onRestore }) {
-  const { on, rows, load } = useSentList('purchase', '구매의뢰 목록', '/api/job/purchase-list');
+  const { on, rows, load, reading } = useSentList('purchase', '구매의뢰 목록', '/api/job/purchase-list');
   return <div id="puHistory" className={on ? undefined : 'hidden'}><div className="card">
-    <div className="h2row"><div><h2 style={{ margin: 0 }}>신청한 구매의뢰</h2><p className="sub" style={{ margin: '2px 0 0' }}>그룹웨어에 올라간 구매의뢰서와 결재 상태예요 (최근 3개월). 아직 상신 안 한 건 '상신 전'으로 보여요.</p></div><Btn small id="btnPuList" onClick={load}>↻ 새로고침</Btn></div>
+    <div className="h2row"><div><h2 style={{ margin: 0 }}>신청한 구매의뢰</h2><p className="sub" style={{ margin: '2px 0 0' }}>그룹웨어에 올라간 구매의뢰서와 결재 상태예요 (최근 3개월). 아직 상신 안 한 건 '상신 전'으로 보여요.</p></div><Btn small id="btnPuList" onClick={load}><RefreshIcon on={reading} size={14} /> 새로고침</Btn></div>
     <div id="puList" className="list">{!rows ? <p className="sub">아직 안 읽었어요.</p> : !rows.length ? <p className="sub">최근 3개월에 올린 구매의뢰서가 없어요.</p> : rows.map(({ title, date, docNo, status = '', local }) => <div className="item" key={docNo || local?.created || title}>
       <div><b>{/^\[구매의뢰서/.test(title) ? dropHead(title) : title}</b>{docNo ? <Pill label="결재" st={status} tip={`${status} · ${docNo}`} /> : <span className="pill">상신 전</span>}<div className="sub" style={{ margin: '2px 0 0' }}>{[date || '', docNo, local && '이 PC에서 작성'].filter((t, i) => !i || t).join(' · ')}</div></div>
       <div className="inline">{local?.data && <Btn small title="그때 입력한 내용을 아래 칸에 다시 채워요" onClick={() => onRestore(local.data)}>다시 불러오기</Btn>}{local && !docNo && <Btn small danger onClick={async () => { await rpc('/api/purchase/forget', { created: local.created }); load(); }}>기록 삭제</Btn>}</div></div>)}</div>

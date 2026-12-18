@@ -5,7 +5,7 @@ import { jobUi, alertErr } from '../../lib/job';
 import { dialogs, openDialog, Modal } from '../../lib/dialog';
 import { useAction } from '../../lib/ui';
 import { useShown, useSub, useTabEnter } from '../../lib/router';
-import { Btn } from '../../components/bits';
+import { Btn, RefreshIcon } from '../../components/bits';
 import { options } from '../../components/options';
 import { rv, useData, getData, reviewOf, todo, VERDICT, LEVEL, loadReview, resetReview, pickDoc, runReview, stopReview, listenReview, saveRules } from './model';
 import { Report } from './Report';
@@ -19,10 +19,16 @@ function Kpi({ rows, data, card, onPick }) {
   return <div className="rv-kpi" id="rvKpi">{cards.map(([k, t, count, sub]) => <button key={k} type="button" data-k={k} aria-pressed={card === k} onClick={() => onPick(k === card ? '' : k)}><span className="t">{t}</span><b style={COLOR[k] && { color: COLOR[k] }}>{count}</b><span>{sub}</span></button>)}</div>;
 }
 
-const Badge = ({ d, r, running }) => running.includes(d.docId) ? <span className="rv-v">검토 중…</span> : r.error ? <span className="rv-v warn">검토 실패</span> : r.verdict ? <span className={`rv-v ${r.verdict}`}>{VERDICT[r.verdict]}</span> : <span className="rv-v">{d.review ? '검토 전' : d.form}</span>;
-function Queue({ rows, total, data }) {
-  const { sel, running, known } = rv.use();
-  return <div className="card rv-pane"><div className="rv-h">검토 대기열 <small id="rvCount">{rows.length}건</small></div><div className="rv-scroll" id="rvList">
+const Badge = ({ d, r, running }) => running.includes(d.docId) ? <span className="rv-v run">AI 검토 중</span> : r.error ? <span className="rv-v warn">검토 실패</span> : r.verdict ? <span className={`rv-v ${r.verdict}`}>{VERDICT[r.verdict]}</span> : <span className="rv-v">{d.review ? '검토 전' : d.form}</span>;
+function Queue({ rows, total, data, open }) {
+  const { sel, running, known, job, paused, loading } = rv.use();
+  // 검토는 목록을 읽으면 저절로 하므로, 멈출 때와 저절로 안 되는 때(멈춤·실패)만 버튼을 보임
+  const canRun = open.length > 0 && data.ai && (paused || open.some(d => reviewOf(data, d).error));
+  const msg = job ? `AI 검토 중 ${job.done}/${job.total}` : open.length && known && !data.ai ? '설정에서 AI 를 고르면 자동으로 분류해요' : '';
+  return <div className="card rv-pane"><div className="rv-h"><span>검토 대기열 <small id="rvCount">{rows.length}건</small></span><button type="button" id="rvReload" title="새로고침" aria-label="새로고침" aria-busy={loading} disabled={loading} onClick={() => loadReview(true)}><RefreshIcon on={loading} /></button></div>
+    <div className={msg || canRun ? 'rv-run' : undefined}><span id="rvMsg" aria-live="polite">{msg}</span>
+      {(job || canRun) && <Btn small id="rvRun" onClick={() => job ? stopReview() : runReview(open.map(d => d.docId))}>{job ? '검토 중지' : `남은 문서 검토 (${open.length})`}</Btn>}</div>
+    <div className="rv-scroll" id="rvList">
     {rows.map(d => { const r = reviewOf(data, d); return <button key={d.docId} type="button" className="rv-it" data-id={d.docId} aria-current={d.docId === sel} onClick={() => d.docId !== sel && pickDoc(d.docId)}>
       <small><span>{d.docNo}</span><span>{d.date.replace(/\D/g, '').replace(/^\d{4}(\d{2})(\d{2}).*/, '$1/$2')}</span></small><b>{d.title}</b>
       <small><span>{[d.dept, d.user].filter(Boolean).join(' · ')}</span><span>{r.amount == null ? '' : won(r.amount)}</span></small><small style={{ marginTop: 4 }}><Badge d={d} r={r} running={running} /></small></button>; })}
@@ -66,7 +72,7 @@ function RulesDialog({ close }) {
 }
 
 export default function Review() {
-  const shown = useShown('review'), data = useData(), { rows, sel, known, job, paused } = rv.use();
+  const shown = useShown('review'), data = useData(), { rows, sel, known } = rv.use();
   const [card, setCard] = useState(''), [ev, setEv] = useState(false), [fold, setFold] = useState(false);
   const { register, control } = useForm({ defaultValues: { q: '', v: '' } }), [q, v] = useWatch({ control, name: ['q', 'v'] });
   const want = useSub('review');
@@ -82,21 +88,16 @@ export default function Review() {
     if (v && (v === 'none' ? !d.review || r.verdict : r.verdict !== v)) return false;
     return !key || [d.docNo, d.title, d.user, d.dept, d.form, ...(r.evidence || []).map(e => e.desc)].join(' ').toLowerCase().includes(key);
   });
-  // 검토는 목록을 읽으면 저절로 하므로, 멈출 때와 저절로 안 되는 때(멈춤·실패)만 버튼을 보임
-  const canRun = open.length > 0 && data.ai && (paused || open.some(d => reviewOf(data, d).error));
   const doc = rows.find(d => d.docId === sel), r = reviewOf(data, doc);
   return <section id="tab-review" className={shown ? undefined : 'hidden'}>
     <Kpi rows={rows} data={data} card={card} onPick={setCard} />
     <div className="rv-bar">
       <input id="rvQ" type="search" placeholder="문서번호, 제목, 기안자, 거래처 검색" aria-label="미결문서 검색" {...register('q')} />
       <select id="rvV" aria-label="AI 판정" {...register('v')}>{options([['', 'AI 판정: 전체'], ...Object.entries(VERDICT), ['none', '검토 전']])}</select>
-      <span className="sub" id="rvMsg" aria-live="polite">{job ? `AI 검토 중 ${job.done}/${job.total}` : open.length && known && !data.ai ? '설정에서 AI 를 고르면 자동으로 분류해요' : ''}</span>
-      <Btn small id="rvReload" onClick={() => loadReview(true)}>새로고침</Btn>
       <Btn small id="rvRules" onClick={() => openDialog(RulesDialog)}>검토 기준</Btn>
-      {(job || canRun) && <Btn small id="rvRun" onClick={() => job ? stopReview() : runReview(open.map(d => d.docId))}>{job ? '검토 중지' : `남은 문서 검토 (${open.length})`}</Btn>}
     </div>
     <div className={`rv${fold ? ' fold' : ''}`}>
-      <Queue rows={hits} total={rows.length} data={data} />
+      <Queue rows={hits} total={rows.length} data={data} open={open} />
       <div className="card rv-pane"><div className="rv-h rv-tabs"><span role="tablist"><button role="tab" type="button" id="rvT1" aria-selected={!ev} onClick={() => setEv(false)}>결재 원본</button><button role="tab" type="button" id="rvT2" aria-selected={ev} onClick={() => setEv(true)}>AI 증빙 대사표{r.verdict ? ` (${(r.evidence || []).length})` : ''}</button></span>
         <button id="rvFold" type="button" aria-expanded={!fold} style={{ marginLeft: 'auto' }} onClick={() => setFold(!fold)}>{fold ? '‹ 리포트 보기' : '리포트 접기 ›'}</button></div>
         <DocHost hidden={ev} />{ev && <div className="rv-scroll rv-pad" id="rvEv"><Evidence r={r} /></div>}</div>

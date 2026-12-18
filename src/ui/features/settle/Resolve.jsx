@@ -6,7 +6,7 @@ import { confirmNoProof } from '../../lib/dialog';
 import { blank, DONE, dropHead, monthsAgo, num, REJECTED, ymd } from '../../lib/format';
 import { useFields } from '../../lib/form';
 import { useSentList } from '../../lib/useSentList';
-import { Btn, DateRange, FileChip, Pill, Row, Seg } from '../../components/bits';
+import { Btn, DateRange, FileChip, Pill, RefreshIcon, Row, Seg } from '../../components/bits';
 
 const nameOf = x => dropHead(x.docTitle || x.memo);
 const toRow = fund => ({ amt: '', memo: '', fund, plan: '', file: '' }), EMPTY = { pui: null, purpose: '', fund: '일반경비', rows: [toRow('일반경비')] };   // pui: 결의서를 쓸 승인된 품의 {ym, day, seq, name}
@@ -25,11 +25,11 @@ export function Resolve({ hidden }) {
 
 function Approvals({ onWrite }) {
   const { register, getValues, reset } = useForm({ defaultValues: recent(3) }), [months, setMonths] = useState(3);
-  const { rows, load } = useSentList('settle', '지출 품의 목록', '/api/job/settle-approvals', { view: 'resolve', userAction: true, body: () => ({ all: true, ...getValues() }), onDone: ({ from, to }) => { const now = getValues(); reset({ from: from || now.from, to: to || now.to }); } });
+  const { rows, load, reading } = useSentList('settle', '지출 품의 목록', '/api/job/settle-approvals', { view: 'resolve', userAction: true, body: () => ({ all: true, ...getValues() }), onDone: ({ from, to }) => { const now = getValues(); reset({ from: from || now.from, to: to || now.to }); } });
   const onDate = { onChange: () => { setMonths(0); load(); } };
   const remove = x => { if (confirm(`그룹웨어에서 이 품의를 삭제할까요? 되돌릴 수 없어요.\n\n${nameOf(x)} (${x.total}원)`)) runJob('품의 삭제', '/api/job/gw-delete', { keys: [x.key] }, load, { userAction: true }); };
   return <div className="card list" id="stList">
-    <div className="inline" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}><div><h2 style={{ margin: 0 }}>올린 지출 품의</h2><p className="sub" style={{ margin: '2px 0 0' }}>품의마다 지금 상태와 다음에 할 일만 보여 줘요. 승인된 품의는 [지출 결의서 작성]을 누르세요.</p></div><Btn small id="btnStList" title="그룹웨어에서 다시 읽기" onClick={load}>↻ 새로고침</Btn></div>
+    <div className="inline" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}><div><h2 style={{ margin: 0 }}>올린 지출 품의</h2><p className="sub" style={{ margin: '2px 0 0' }}>품의마다 지금 상태와 다음에 할 일만 보여 줘요. 승인된 품의는 [지출 결의서 작성]을 누르세요.</p></div><Btn small id="btnStList" title="그룹웨어에서 다시 읽기" onClick={load}><RefreshIcon on={reading} size={14} /> 새로고침</Btn></div>
     <DateRange id="stRange" className="gwrange" title="조회 기간" months={months} onMonths={m => { setMonths(m); reset(recent(m)); load(); }} from={{ id: 'stFrom', ...register('from', onDate) }} to={{ id: 'stTo', ...register('to', onDate) }} />
     <div id="stRows" style={{ marginTop: 8 }}>{!rows ? <div className="none">그룹웨어에서 읽는 중이에요…</div> : !rows.length ? <div className="none">📭<b>이 기간에 올린 지출 품의가 없어요</b><span>조회 기간을 넓히거나 [✍️ 지출 품의]에서 올리세요.</span></div> : rows.map(x => { const bad = REJECTED.test(x.status); return <div key={x.key} className={`item${bad ? ' rejected' : ''}`}>
       <div><b>{nameOf(x)}</b><Pill label="품의" st={x.status} tip={[x.status, x.docNo].filter(Boolean).join(' · ')} /><div className="sub" style={{ margin: '2px 0 0' }}>{Number(x.ym.slice(5, 7))}월 {x.day}일 품의 · {x.total}원</div>{bad && <div className="err" style={{ marginTop: 4 }}>품의가 반려됐어요. 사유를 그룹웨어에서 확인하고 [✍️ 지출 품의]에서 다시 올리세요.</div>}</div>

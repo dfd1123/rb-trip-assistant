@@ -22,6 +22,7 @@ export function JobPanel() {
   const { panel, title, log, spin, cancel, show, ask, text } = jobUi.use(), pre = useRef(null);
   useLayoutEffect(() => { pre.current.scrollTop = 1e9; }, [log]);
   const close = async () => {
+    if (!cancel) return closePanel();   // 이 창의 작업은 끝났음 (뒤에서 도는 다른 작업은 안 건드림)
     if (isBusy(await jobState()) && !confirm('진행 중인 작업을 취소할까요?\n만들던 그룹웨어 품의도 지워요. (작업을 계속하려면 [취소])')) return;
     cancelJob(); closePanel();
   };

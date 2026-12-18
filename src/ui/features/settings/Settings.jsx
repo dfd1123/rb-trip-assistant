@@ -4,7 +4,7 @@ import { rpc, useMeta, getMeta, refreshMeta, saveConfig } from '../../lib/api';
 import { num, blank } from '../../lib/format';
 import { ui, act, useAction } from '../../lib/ui';
 import { useShown, useTabEnter } from '../../lib/router';
-import { Btn, Row } from '../../components/bits';
+import { Btn, RefreshIcon, Row } from '../../components/bits';
 import { FUELS, CAR_TYPES, options } from '../../components/options';
 import { loadProfile, openLogin, logout, directLogin } from '../../app/session';
 
@@ -20,8 +20,8 @@ function Profile() {
   useAction('settings.msg', setMsg);
   const save = async v => { await saveConfig({ name: v.name.trim(), budgetDept: v.budgetDept.trim(), defaultOrigin: v.defaultOrigin.trim() }); setMsg('저장됨'); };
   return <div className="card">
-    <div className="h2row"><h2>내 설정</h2><Btn small id="btnProfile" title="그룹웨어에서 이름·품의부서·사업코드 목록을 다시 받아와요" onClick={() => loadProfile(true)}>↻ 그룹웨어에서 불러오기</Btn></div>
-    <p className="sub">이 PC에만 저장돼요. 이름과 예산 부서는 그룹웨어에서 받아와요 (바뀌었으면 ↻ 그룹웨어에서 불러오기). 예산 부서는 고를 수 있는 게 여러 개일 때만 바꿀 수 있어요.</p>
+    <div className="h2row"><h2>내 설정</h2><Btn small id="btnProfile" title="그룹웨어에서 이름·품의부서·사업코드 목록을 다시 받아와요" onClick={() => loadProfile(true)}><RefreshIcon size={14} /> 그룹웨어에서 불러오기</Btn></div>
+    <p className="sub">이 PC에만 저장돼요. 이름과 예산 부서는 그룹웨어에서 받아와요 (바뀌었으면 [그룹웨어에서 불러오기]). 예산 부서는 고를 수 있는 게 여러 개일 때만 바꿀 수 있어요.</p>
     <Row label="이름"><input id="s_name" readOnly placeholder="그룹웨어에 로그인하면 채워져요" {...register('name')} /></Row>
     <Row label="예산 부서">{depts.length > 1 ? <select id="s_dept" {...register('budgetDept')}>{options(depts.map(d => [d]))}</select> : <input id="s_dept_text" readOnly placeholder="그룹웨어에 로그인하면 품의부서로 채워져요" {...register('budgetDept')} />}</Row>
     <Row label="기본 출발지"><input id="s_origin" placeholder="교통비 조회 출발지 (예: 집 주소나 회사 주소)" {...register('defaultOrigin')} /></Row>

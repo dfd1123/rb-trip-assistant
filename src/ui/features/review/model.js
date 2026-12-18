@@ -8,7 +8,7 @@ import { go, goTab, currentTab } from '../../lib/router';
 export const VERDICT = { critical: '반려 권고', warning: '확인 필요', pass: '정상' }, LEVEL = { fail: '불일치', warn: '확인', pass: '정상' };
 
 /** known: 이 로그인이 회계팀인지 확인했음 · running: 검토 중인 문서들 · job: {done, total} · paused: 사람이 [검토 중지]를 누름 · drafts·picks: 문서별로 쓰던 댓글과 @ 로 고른 사람 */
-const INIT = { rows: [], known: false, sel: '', running: [], job: null, paused: false, drafts: {}, picks: {}, posting: '', hint: '왼쪽에서 문서를 고르세요.', opened: 0 };
+const INIT = { rows: [], known: false, sel: '', running: [], job: null, loading: false, paused: false, drafts: {}, picks: {}, posting: '', hint: '왼쪽에서 문서를 고르세요.', opened: 0 };
 export const rv = createStore(INIT);
 
 /* ---------- AI 검토 결과 {reviews: {문서: 결과}, rules, ai} ---------- */
@@ -32,8 +32,10 @@ async function applyList(r) {
   autoReview();
 }
 export function loadReview(user = false) {
-  if (rv.get().job) { rpc('/api/review/refresh').then(applyList).catch(e => { if (user) alertErr(e.message); }); return; }
-  runJob('미결문서 불러오기', '/api/job/review-list', {}, applyList, { quiet: true, dim: false, userAction: user, onSkip: () => { if (shown()) setTimeout(loadReview, 5000); } });
+  const onEnd = () => rv.set({ loading: false });
+  rv.set({ loading: true });
+  if (rv.get().job) { rpc('/api/review/refresh').then(applyList).catch(e => { if (user) alertErr(e.message); }).finally(onEnd); return; }
+  runJob('미결문서 불러오기', '/api/job/review-list', {}, applyList, { quiet: true, dim: false, userAction: user, onEnd, onSkip: () => { if (shown()) setTimeout(loadReview, 5000); } });
 }
 /** 문서 열기 ('' 이면 닫기) */
 export function pickDoc(id) {
@@ -58,7 +60,7 @@ export function runReview(ids, auto = false) {
     saved.set(okKey(), '1');
   }
   const id = {}; let ok = false, skipped = false;   // id: 이 검토가 아직 화면의 검토인지
-  rv.set({ paused: false, job: { id, done: 0, total: ids.length } });
+  rv.set({ paused: false, running: ids, job: { id, done: 0, total: ids.length } });
   runJob('AI 결재 검토', '/api/job/review-run', { ids }, () => { ok = true; }, { quiet: true, dim: false, lock: false, userAction: !auto, onSkip: () => { skipped = true; }, onEnd: async () => {
     if (rv.get().job?.id !== id) return;
     rv.set({ job: null, running: [] });

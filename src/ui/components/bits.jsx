@@ -12,6 +12,8 @@ export function Btn({ primary, small, danger, glow, className = '', disabled, ty
   const lock = jobUi.use(s => s.lock), inDialog = useInDialog();
   return <button type={type} disabled={disabled || (primary && lock && !inDialog)} className={['btn', small && 'small', danger && 'danger', primary && 'primary', glow && 'glow', className].filter(Boolean).join(' ')} {...p} />;
 }
+/** 새로고침 아이콘. on: 읽는 동안 돎 */
+export const RefreshIcon = ({ on, size = 16 }) => <svg className={`re-icon${on ? ' on' : ''}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>;
 /** 글자 링크 */
 export const Link = ({ onClick, children, ...p }) => <a href="#" onClick={e => { e.preventDefault(); onClick(e); }} {...p}>{children}</a>;
 /** 이름표 + 칸 한 줄 */

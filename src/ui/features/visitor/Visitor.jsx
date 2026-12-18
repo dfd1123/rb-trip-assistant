@@ -6,7 +6,7 @@ import { Modal, confirmSubmit } from '../../lib/dialog';
 import { DONE } from '../../lib/format';
 import { focusNow } from '../../lib/ui';
 import { go, useShown, useSub, useTabEnter } from '../../lib/router';
-import { Btn, GuideBtn, HistSelect, Link, Pill, Ready, Row, Seg, TimePicker, TypingArea, ViewTabs } from '../../components/bits';
+import { Btn, GuideBtn, HistSelect, Link, Pill, Ready, RefreshIcon, Row, Seg, TimePicker, TypingArea, ViewTabs } from '../../components/bits';
 import { useSentList } from '../../lib/useSentList';
 import { useVisitor } from './useVisitor';
 import { isBC, shooting, shortTitle, vis } from './model';
@@ -90,9 +90,9 @@ function AskDialog({ vs, children }) {
 
 /** 그룹웨어에 올라간 신청서와 결재 상태 */
 function History() {
-  const { on, rows, load } = useSentList('visitor', '방문 신청 목록', '/api/job/visitor-list');
+  const { on, rows, load, reading } = useSentList('visitor', '방문 신청 목록', '/api/job/visitor-list');
   return <div id="vsHistory" className={on ? undefined : 'hidden'}><div className="card">
-    <div className="h2row"><div><h2 style={{ margin: 0 }}>신청한 방문</h2><p className="sub" style={{ margin: '2px 0 0' }}>그룹웨어에 올라간 방문객 신청서와 결재 상태예요 (최근 3개월). 유형 B·C는 결재가 끝나면 신청서를 인쇄해 경영지원부에 내고 방문증을 받아요. 보안 준수 서약서는 방문객 각자에게 서명을 받아 출입증을 반납할 때 내요.</p></div><span className="inline" style={{ gap: 6, flex: 'none' }}><GuideBtn k="visitorList" /><Btn small id="btnVsList" onClick={load}>↻ 새로고침</Btn></span></div>
+    <div className="h2row"><div><h2 style={{ margin: 0 }}>신청한 방문</h2><p className="sub" style={{ margin: '2px 0 0' }}>그룹웨어에 올라간 방문객 신청서와 결재 상태예요 (최근 3개월). 유형 B·C는 결재가 끝나면 신청서를 인쇄해 경영지원부에 내고 방문증을 받아요. 보안 준수 서약서는 방문객 각자에게 서명을 받아 출입증을 반납할 때 내요.</p></div><span className="inline" style={{ gap: 6, flex: 'none' }}><GuideBtn k="visitorList" /><Btn small id="btnVsList" onClick={load}><RefreshIcon on={reading} size={14} /> 새로고침</Btn></span></div>
     <div id="vsList" className="list">{!rows ? <p className="sub">아직 안 읽었어요.</p> : rows.length ? rows.map(x => <Visit key={x.docId || x.docNo} x={x} />) : <p className="sub">최근 3개월에 올린 방문객 신청서가 없어요. [✍️ 새 방문 신청]에서 올리면 여기에 결재 상태와 인쇄 버튼이 생겨요.</p>}</div>
   </div></div>;
 }
