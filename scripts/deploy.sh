@@ -81,7 +81,7 @@ node -e "const f='package.json',j=JSON.parse(require('fs').readFileSync(f,'utf8'
 
 # ---------- 빌드 ----------
 rm -rf dist
-trap 'rm -f "$APP_DIR/src/engine/builtin-key.json"; rm -rf "$APP_DIR/app"' EXIT   # 실패해도 키 파일·키 박힌 번들은 안 남김
+trap 'rm -f "$APP_DIR/src/engine/builtin-key.json"; rm -f "$APP_DIR/app/main.js"' EXIT   # 실패해도 키 파일·키 박힌 번들은 안 남김. 화면(app/renderer)은 켜져 있는 개발 앱이 쓰므로 둠
 node scripts/write-builtin-key.js
 [ -s src/engine/builtin-key.json ] || { echo "Error: 팀 공용 키(AI·환율)를 앱에 넣지 못했습니다."; exit 1; }
 node scripts/bundle.js   # src/ 를 번들·최소화해 app/ 으로 (키가 min 코드 안으로 박힘). 반드시 키 쓴 다음
