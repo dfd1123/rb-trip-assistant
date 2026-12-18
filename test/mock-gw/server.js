@@ -21,7 +21,7 @@ input.rg-editor{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing
 </style></head><body><div id="app"></div><script src="/settle.js"></script><script src="/compose.js"></script><script>
 const $=s=>document.querySelector(s);
 // 가짜 API: 실제 아마란스처럼 로그인하면 oAuthToken·signKey 쿠키와 사용자 정보가 생기고, 품의 목록은 fetch 로 받는다 (앱은 목록을 API 로만 읽음)
-const ST={'작성':'2','상신대기':'2','진행중':'0','결재진행':'0','결재완료':'1','반려':'3'};
+const ST={'작성':'2','상신대기':'2','진행중':'0','결재진행':'0','결재완료':'1','반려':'3','임시보관':'5'};
 const toApi=r=>({getDtYymm:(r.품의연월||'').replace('-',''),getDtDd:r.품의일,getSq:r.순번,getFg:r.품의구분==='지출'?'1':'2',rmkDc:r.적요||'',unitSumam:Number(String(r.총금액||'0').replace(/,/g,'')),approState:ST[r.결재상태]||'2',approStateNm:r.결재상태||'',noDoc:r.문서번호||'',sendUnitAm:0,refundUnitAm:0,remainUnitAm:0});
 const realFetch=window.fetch.bind(window);
 window.fetch=async(url,opt)=>{ const u=String(url);
@@ -80,12 +80,12 @@ function gridHtml(id,cols,all){
 function render(){
   localStorage.top=JSON.stringify(S.top);
   // 실제 화면처럼 위쪽 그리드 React fiber 에 RealGrid2 데이터 공급자(getRowCount/getJsonRow)를 달아 둔다
-  const ST={'진행중':'0','결재완료':'1','작성':'2','상신대기':'2'};
+  const ST={'진행중':'0','결재완료':'1','작성':'2','상신대기':'2','임시보관':'5'};
   const dp={ getRowCount:()=>S.top.length, getJsonRow:i=>{const r=S.top[i]; if(!r) return null; return r.순번?{getDtYymm:(r.품의연월||'').replace('-',''),getDtDd:r.품의일,getSq:r.순번,getFg:r.품의구분==='지출'?'1':'2',rmkDc:r.적요||'',unitSumam:Number(String(r.총금액||'0').replace(/,/g,''))+'.0000',approState:ST[r.결재상태]||'2',noDoc:''}:{getDtYymm:'',getSq:''};} };
   $('#app').innerHTML='<div class="tools"><button id="btnPrint" title="인쇄"><img src="/ic_print.png" alt=""></button><button id="btnDel" title="삭제"><img src="/ic_delete.png" alt=""></button></div>'+gridHtml('top',TOP,S.top)+gridHtml('bot',BOT,S.bot)+(S.checked>=0?'<div class="bar"><button id="btnAppr">결재상신</button></div>':'');
   $('#top').__reactFiber$mock={memoizedProps:{dataProvider:dp},stateNode:null,return:null};
   if($('#btnAppr')) $('#btnAppr').onclick=approvalDialog;
-  $('#btnDel').onclick=()=>{ if(!S.marks.size) return; dialog('알림','<p>선택한 품의를 삭제하시겠습니까?</p>',()=>{ S.top=S.top.filter((r,i)=>!S.marks.has(i)||/진행|완료/.test(r.결재상태||'')); S.marks.clear(); S.checked=-1; render(); }); };
+  $('#btnDel').onclick=()=>{ if(!S.marks.size) return; dialog('알림','<p>선택한 품의를 삭제하시겠습니까?</p>',()=>{ if(S.top.some((r,i)=>S.marks.has(i)&&/임시보관|진행|완료/.test(r.결재상태||''))){ setTimeout(()=>{ const a=dialog('경고','<p>결재상태가 임시보관, 결재완료, 결재진행이거나 진행상태가 승인완료인 데이터가 존재하여 삭제할 수 없습니다.</p>',()=>{}); a.classList.add('OBTAlert_root'); a.querySelector('.cancel').remove(); },50); return; } S.top=S.top.filter((r,i)=>!S.marks.has(i)); S.marks.clear(); S.checked=-1; render(); }); };
 }
 // 실제처럼 첨부파일 칸에서 Enter 로 확정된 행만 합계에 반영
 const total=()=>S.bot.filter(r=>r.done).reduce((s,r)=>s+Number(String(r.품의금액||'0').replace(/,/g,'')),0);

@@ -240,6 +240,18 @@ app.whenReady().then(async () => {
     assert.equal(res.deleted, mine.length); assert.equal(res.skipped, 1);
     assert.deepEqual(res.rows.map(r => r.seq), ['40', '41', '42', '43', '44']);   // 결재완료·진행중만 남음
     console.log('E2E 품의 삭제 OK');
+    // 임시보관 문서가 걸린 품의: 그룹웨어가 삭제를 막는다 → 누르지 않고 할 일을 알려야 함 (2026-12-17 이용호)
+    {
+      const [ym, dd] = res.rows[0].key.split('|');
+      await gw.webContents.executeJavaScript(`(() => { const t = JSON.parse(localStorage.top); t.splice(t.length - 1, 0, { 품의연월: '${ym}', 품의일: '${dd}', 순번: '99', 품의구분: '지출', 적요: '임시보관 품의', 총금액: '1,000', 결재상태: '임시보관' }); localStorage.top = JSON.stringify(t); location.reload(); })()`);
+      await new Promise(r => setTimeout(r, 1500));
+      await assert.rejects(runner.runDeleteBudget(env, [`${ym}|${dd}|99`]), /전자결재에서.*임시보관.*먼저 삭제/);
+      assert.ok((await runner.runListBudget(env)).rows.some(r => r.seq === '99'), '임시보관 품의는 남아 있어야 함');
+      assert.equal(await gw.webContents.executeJavaScript("document.querySelectorAll('.dlg').length"), 0, '경고 창이 남으면 안 됨');
+      await gw.webContents.executeJavaScript("localStorage.top = JSON.stringify(JSON.parse(localStorage.top).filter(r => r.순번 !== '99')); location.reload()");
+      await new Promise(r => setTimeout(r, 1500));
+      console.log('E2E 임시보관 품의 삭제 안내 OK');
+    }
 
     // 출장 기록 삭제: 연결된 품의(신청)까지 삭제. 새로 신청 하나 더 만든 뒤 지운다
     delete process.env.MOCK_FORM;   // 다시 신청서 양식

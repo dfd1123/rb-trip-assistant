@@ -1054,6 +1054,9 @@ class Amaranth {
     for (const r of skip) this.log(`건너뜀: ${r.day}일 순번 ${r.seq} (결재상태 '${r.status}')`);
     const del = targets.filter(r => !r.locked);
     if (!del.length) { this.log('삭제할 품의가 없습니다.'); return { deleted: 0, skipped: skip.length }; }
+    // 그룹웨어는 임시보관 문서가 걸린 품의 삭제를 막는다 (화면 코드 APPRO_ERROR). 누르면 경고 창만 뜨고 그대로 남음
+    const kept = del.filter(r => /임시보관/.test(r.status || ''));
+    if (kept.length) throw new InputError(`품의(순번 ${kept.map(r => r.seq).join(', ')})에 임시보관한 결재 문서가 연결돼 있어 그룹웨어가 삭제를 막아요. 전자결재에서 그 임시보관 문서를 먼저 삭제한 뒤 다시 해 주세요.`);
     for (const r of del) {
       this.log(`선택: ${r.ym} ${r.day}일 순번 ${r.seq} ${r.memo} ${r.total}`);
       const idx = await this.revealBudgetRow(r.key);
@@ -1086,6 +1089,7 @@ class Amaranth {
       return bs.length > n ? center(bs[bs.length - 1]) : null; }, [okBefore], { timeout: 6000 });
     if (ok) { this.log('삭제 확인 클릭'); await p.click(ok); } else this.log('(삭제 확인 창이 보이지 않았어요)');
     await sleep(1500);
+    { const err = await this.closeErrorDialog(); if (err) throw new Error(`그룹웨어가 삭제를 막았어요: ${err}`); }   // 막힌 이유를 읽지 않고 닫으면 '아직 남아 있어요'만 남았음
     // 완료 알림(삭제되었습니다 등)이 뜨면 닫기
     const done = await p.eval(n => { const bs = all('button, [role=button]').filter(b => vis(b) && /^(확인|예)$/.test(norm(b.textContent))); return bs.length > n ? center(bs[bs.length - 1]) : null; }, okBefore);
     if (done) await p.click(done);
