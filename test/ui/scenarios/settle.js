@@ -1,0 +1,27 @@
+'use strict';
+// 지출 품의: 청구서·한 줄 → 초안 → (개인 AI 도구: 한도·동의서) → 예산과목 확인·매달 알림 → 올리기. 빠진 것·파일 바꿈·직접 입력·알림 목록
+const items = [{ code: '1001', name: '소모품비', path: '판관비 > 소모품비' }, { code: '1002', name: '지급수수료', path: '판관비 > 지급수수료' }, { code: '2001', name: '회의비', path: '' }];
+const draft = { memo: '[개발 2팀] AI 도구 구독료', title: '', purpose: '개발에 쓰는 AI 도구 구독', from: '지난 구독 품의', aiTool: true, items, fx: { rate: 1400.5, date: '2026-12-01', shot: '/fake/fx.png' }, lines: [{ code: '1002', label: '지급수수료', amount: 28010, memo: '구독료 A', usd: 20 }, { code: '', label: '', amount: 42015, memo: '구독료 B', usd: 30 }] };
+const data = { memo: '[개발 2팀] 지난달 구독료', title: '구독', cmd: '지난달처럼 구독료', limit: 50000, lines: [{ code: '1002', label: '지급수수료', amount: 1, memo: 'x' }] };
+let repeats;
+module.exports = {
+  api: { '/api/pick-po': b => b.what === 'consent' ? { path: '/fake/동의서.pdf' } : { paths: ['/fake/청구서1.pdf', '/fake/내역.xlsx'] }, '/api/pui/repeats': () => repeats, '/api/pui/repeat-set': b => { repeats = repeats.map(r => r.id === b.id ? { ...r, on: b.on } : r); return {}; }, '/api/pui/repeat-del': b => { repeats = repeats.filter(r => r.id !== b.id); return {}; } },
+  jobs: { 'pui-items': { items }, 'pui-draft': b => b.memo === '실패' ? { error: '읽지 못했어요' } : draft, pui: {} },
+  run: async t => {
+    const row = (n, c) => `#pq_lines tbody tr:nth-child(${n}) .${c}`, rep = (n, c) => `#pqRepeatRows .item:nth-child(${n}) .${c}`;
+    repeats = []; await t.click('nav [data-tab=settle]'); await t.snap('처음');
+    await t.click('#btnPqSend'); await t.snap('파일 없음'); await t.drop('#pq_drop', ['a.hwp']); await t.snap('못 여는 파일'); await t.click('#btnPqPick'); await t.snap('파일 고름'); await t.click('#btnPqSend'); await t.snap('한 줄 없음');
+    await t.set('#pq_cmd', '실패'); await t.click('#btnPqSend'); await t.snap('초안 실패'); await t.set('#pq_cmd', 'AI 도구 구독'); await t.key('#pq_cmd', 'Enter', { metaKey: true }); await t.snap('초안 뒤 한도 물음');
+    await t.click('#alOk'); await t.snap('한도 없이 다음'); await t.set('#al_limit', '100000'); await t.snap('한도 안'); await t.set('#al_limit', '50000'); await t.snap('한도 넘음'); await t.click('#alOk'); await t.snap('동의서 물음');
+    await t.click('#acOk'); await t.snap('동의서 없이 확인'); await t.drop('#ac_drop', ['b.docx']); await t.snap('동의서 형식'); await t.click('#btnAcPick'); await t.snap('동의서 고름'); await t.click('#acOk'); await t.snap('확인 창');
+    await t.click('#cf_repeat'); await t.snap('알림 날 빠짐'); await t.set('#cf_day', '40'); await t.snap('알림 날 틀림'); await t.set('#cf_day', '25'); await t.snap('알림 날 맞음'); await t.click('#cfYes'); await t.snap('예산과목 빠짐');
+    await t.click('#btnPqSend'); await t.snap('다시 보내면 초안 없이'); await t.click('#alNone'); await t.settle(); await t.click('#acSkip'); await t.snap('한도·동의서 없음'); await t.set('#cfBody .cf-item[data-i="1"], #cfBody dd:nth-of-type(6) .cf-item', '1001'); await t.click('#cf_repeat'); await t.set('#cf_day', '5'); repeats = [{ id: 'r1', day: 5, on: true, last: '', done: '', data }]; await t.click('#cfYes'); await t.snap('올림');
+    await t.click('#pqManual'); await t.snap('직접 입력'); await t.click('#btnPui'); await t.snap('직접: 파일 없음'); await t.drop('#pq_drop', ['c.png']); await t.click('#btnPui'); await t.snap('직접: 적요 없음'); await t.set('#pq_memo', '사무용품'); await t.click('#btnPui'); await t.snap('목적 없음'); await t.set('#pq_purpose', '사무실에서 씀'); await t.click('#btnPui'); await t.snap('줄 없음');
+    await t.set(row(1, 'item'), '1001'); await t.click('#btnPui'); await t.snap('금액 없음'); await t.set(row(1, 'amt'), '0'); await t.click('#btnPui'); await t.snap('적요 없음'); await t.set(row(1, 'memo'), '볼펜'); await t.click('#btnPui'); await t.snap('전부 0원'); await t.click('#btnPqAdd'); await t.settle(); await t.set(row(2, 'item'), '2001'); await t.set(row(2, 'amt'), '12000'); await t.set(row(2, 'memo'), '다과'); await t.set('#pq_title', '제목'); await t.set('#pq_detail', '세부'); await t.click('#btnPui'); await t.snap('직접: 확인 창'); await t.click('#cfNo'); await t.click(row(1, 'del')); await t.snap('줄 지움'); await t.click('#btnPui'); await t.settle(); await t.click('#cfYes'); await t.snap('직접: 올림');
+    await t.click('#btnPqPick'); await t.set('#pq_cmd', 'AI 도구 구독'); await t.click('#btnPqSend'); await t.settle(); await t.click('#alCancel'); await t.snap('한도에서 취소'); await t.click('#pq_files .pofile:nth-child(2) button'); await t.click('#btnPui'); await t.snap('청구서 바꿈'); await t.confirms(false); await t.click('#btnNewPui'); await t.snap('안 비움'); await t.confirms(true); await t.click('#btnNewPui'); await t.snap('비움');
+    const now = new Date(), ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`; repeats = [{ id: 'r1', day: 5, on: true, last: ym, done: '', data }, { id: 'r2', day: 31, on: false, last: '', done: ym, data: { ...data, memo: '다른 구독', cmd: '', limit: 0, lines: [] } }];
+    await t.reload(); await t.click('nav [data-tab=settle]'); await t.snap('알림 목록'); await t.click(rep(2, 'on')); await t.snap('알림 켬'); await t.click(rep(1, 'go')); await t.snap('지금 올리기'); await t.click('#btnPqPick'); await t.settle(); t.jobs['pui-draft'] = { ...draft, aiTool: false, fx: null, lines: [draft.lines[0]] }; await t.click('#btnPqSend'); await t.snap('알림 틀로 초안'); await t.click('#cfYes'); await t.snap('알림 품의 올림');
+    await t.confirms(false); await t.click(rep(2, 'del')); await t.snap('안 지움'); await t.confirms(true); await t.click(rep(2, 'del')); await t.snap('알림 지움'); await t.click('#btnPqNotifyTest'); await t.snap('알림 시험');
+    await t.click('nav [data-tab=apply]'); await t.emit('pui-remind', 'r1'); await t.snap('알림 누름');
+  },
+};

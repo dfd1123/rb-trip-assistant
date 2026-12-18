@@ -99,30 +99,33 @@ async function dump(p, debugDir, tag) {
   } catch (e) { /* 진단 실패는 무시 */ }
 }
 
-/** 자동차 길찾기 '1종 휘발유차량 기준' → 차종/연료 설정 팝업에서 차종·연료(설정의 내 차), 연비 사용자 설정 8, 하이패스 켬 → [저장].
- *  팝업을 다시 열어 값이 8 로 남았는지 확인되면 true (네이버가 이 창의 저장소에 기억하므로 다음부턴 이미 8) */
+/** 네이버 차종/연료 설정을 내 차 기준으로 맞춘다. 다시 열어 값이 남았는지 확인되면 true.
+ *  2~5종은 연비보다 위에 제한 칸(높이 등)이 생긴다: 연비는 이름으로 찾고, 앱은 차 크기를 모르니 제한은 모두 푼다 */
 async function setCarEfficiency(p, { log, debugDir, car }) {
   const { type, fuel } = carOf(car), f = CAR_FUELS[fuel], typeId = `car_type_${type}`;
   const open = async () => { await p.clickWhere(() => all('button.config_btn').find(vis)); await sleep(1000); };
-  const state = () => p.eval((fid, tid) => { const d = all('dialog').find(x => x.open && /연비/.test(x.textContent)); if (!d) return null;
-    const on = id => { const x = d.querySelector('#' + id); return !!(x && x.checked); }, inp = d.querySelector('input.input_value');
-    return { type: on(tid), gas: on(fid), eff: inp ? inp.value.trim() : '', hipass: on('config_hipass') }; }, f.id, typeId);
+  const effInput = `all('dialog label.option_custom').filter(vis).filter(l => /^연비/.test(norm(l.textContent))).map(l => l.querySelector('input.input_value'))[0]`;
+  const limitOn = `all('dialog button.option_button').filter(b => vis(b) && norm(b.textContent) === '제한없음' && !b.classList.contains('on'))[0]`;   // 아직 제한이 걸린 첫 칸의 [제한없음]
+  const state = () => p.eval(`(fid, tid) => { const d = all('dialog').find(x => x.open && /연비/.test(x.textContent)); if (!d) return null;
+    const on = id => { const x = d.querySelector('#' + id); return !!(x && x.checked); }, inp = ${effInput};
+    return { type: on(tid), gas: on(fid), eff: inp ? inp.value.trim() : '', hipass: on('config_hipass'), noLimit: !${limitOn} }; }`, f.id, typeId);
   const pick = id => p.clickWhere(x => all(`dialog label[for=${x}]`).find(vis), id);
   try {
     await open();
     let st = await state();
     if (!st) { await dump(p, debugDir, 'car-setting'); return false; }
     const effOk = x => !f.eff || Number(x.eff) === f.eff;
-    if (!(st.type && st.gas && effOk(st) && st.hipass)) {
+    if (!(st.type && st.gas && effOk(st) && st.noLimit && st.hipass)) {
       if (!st.type) { await pick(typeId); await sleep(500); }
+      for (let i = 0; i < 4 && !(await state()).noLimit; i++) { await p.clickWhere(`() => ${limitOn}`); await sleep(300); }   // 차종을 고른 뒤에야 칸이 생김 (네 가지)
       if (!st.gas) { await pick(f.id); await sleep(500); }
       if (!st.hipass) { await pick('config_hipass'); await sleep(300); }
-      if (f.eff) { await p.clickWhere(() => all('dialog input.input_value').find(vis)); await p.selectAll(); await p.type(String(f.eff)); await sleep(300); }
+      if (f.eff) { await p.clickWhere(`() => ${effInput}`); await p.selectAll(); await p.type(String(f.eff)); await sleep(300); }
       await p.clickWhere(() => all('dialog button.btn_save').find(vis));   // 지도 오른쪽에도 '저장' 버튼이 있어서 팝업 안의 것만
       await sleep(2500);
       await open(); st = await state();
     }
-    const ok = !!st && st.type && st.gas && effOk(st);   // 하이패스는 못 켜져도 진행 (차종·연료·연비가 증빙 기준)
+    const ok = !!st && st.type && st.gas && effOk(st) && st.noLimit;   // 하이패스는 못 켜져도 진행 (차종·연료·연비가 증빙 기준)
     await p.clickWhere(() => all('dialog button.btn_close').find(vis)).catch(() => {});   // 확인용으로 연 팝업 닫기
     await sleep(1500);
     if (!ok) await dump(p, debugDir, 'car-after-setting');
@@ -200,7 +203,7 @@ async function lookupFare({ makeWindow, mode, origin, dest, shotPath, ui, log, d
     if (found && mode === 'car') {
       const c = carOf(car), f = CAR_FUELS[c.fuel];
       if (!(await setCarEfficiency(p, { log, debugDir, car })))
-        await ui.assist(`네이버 지도 창에서 '…차량 기준'을 눌러 차종 ${CAR_TYPES[c.type]}, 연료 ${f.label}${f.eff ? `, 연비 사용자 설정 ${f.eff}` : ''}, 하이패스 켬으로 바꾸고 [저장]해 주세요. 바꾼 뒤 [계속]을 누르면 그 금액으로 읽어요. (위 [작업 중인 창 열기]로 창을 띄워요)`);
+        await ui.assist(`네이버 지도 창에서 '…차량 기준'을 눌러 차종 ${CAR_TYPES[c.type]}, 연료 ${f.label}${f.eff ? `, 연비 사용자 설정 ${f.eff}` : ''}, 높이·중량 등 제한은 모두 제한없음, 하이패스 켬으로 바꾸고 [저장]해 주세요. 바꾼 뒤 [계속]을 누르면 그 금액으로 읽어요. (위 [작업 중인 창 열기]로 창을 띄워요)`);
       basis = carBasis(car);   // 자동으로 맞췄거나 사람이 맞췄다고 확인함
     }
     let text = found ? await p.allText() : '';
@@ -225,7 +228,7 @@ async function lookupFare({ makeWindow, mode, origin, dest, shotPath, ui, log, d
       const source = v ? 'naver' : 'manual';
       if (!v) { v = { fuel: await ui.askInt(manualHint + '연료비(편도, 원)를 입력해 주세요'), toll: fuelOnly ? 0 : await ui.askInt('통행료(편도, 원, 없으면 0)') }; shot = await recapture(); }
       const oneWay = v.fuel + v.toll;
-      return { mode, oneWay, ...v, total: roundTrip(oneWay), source, screenshot: shot, place: where.geo || where.place || null, query: dest, basis,
+      return { mode, oneWay, ...v, total: roundTrip(oneWay), source, screenshot: shot, place: where.geo || where.place || null, query: dest, basis, noLimit: true,
         describe: `(연료비 ${v.fuel.toLocaleString('ko-KR')} + 통행료 ${v.toll.toLocaleString('ko-KR')}) × 2 = ${roundTrip(oneWay).toLocaleString('ko-KR')}원${basis ? ` (${basis})` : ''}` };
     }
     let t = found ? (detailFare || parseTransitText(text)) : null;

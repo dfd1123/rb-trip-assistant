@@ -44,7 +44,7 @@ async function claudeCli(prompt, { model, files = [], timeoutMs = 120000 } = {})
   try {
     const ext = m => ({ 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[m] || 'bin');
     const paths = files.map((f, i) => { const p = path.join(dir, `file${i + 1}.${ext(f.mime)}`); fs.writeFileSync(p, Buffer.from(f.data, 'base64')); return p; });
-    const input = paths.length ? `첨부 파일:\n${paths.join('\n')}\n먼저 Read 도구로 첨부 파일을 모두 읽은 뒤 아래 요청에 답해.\n\n${prompt}` : prompt;
+    const input = paths.length ? `첨부 파일:\n${paths.map((p, i) => files[i].label ? `${files[i].label}: ${p}` : p).join('\n')}\n먼저 Read 도구로 첨부 파일을 모두 읽은 뒤 아래 요청에 답해.\n\n${prompt}` : prompt;
     const args = ['-p', '--output-format', 'json', '--model', /^[\w.\-\[\]]+$/.test(model || '') ? model : PROVIDERS.claude_cli.model,
       '--tools', paths.length ? 'Read' : '', ...(paths.length ? ['--allowedTools', 'Read'] : []),
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
@@ -143,25 +143,26 @@ async function complete({ provider, model, key }, prompt) {
   throw last;
 }
 
-/** 파일(이미지·PDF)과 함께 묻기. files: [{ mime, data(base64) }] — Gemini·Claude 는 이미지·PDF, OpenAI 는 이미지만 */
-async function completeWithFiles({ provider, model, key }, prompt, files) {
-  if (provider === 'claude_cli') return claudeCli(prompt, { model, files, timeoutMs: 180000 });
+/** 파일과 함께 묻기. files: [{ mime, data(base64), label? }]. Gemini·Claude 는 이미지·PDF, OpenAI 는 이미지만 */
+async function completeWithFiles({ provider, model, key }, prompt, files, { timeoutMs = 90000, maxTokens = 8000 } = {}) {
+  if (provider === 'claude_cli') return claudeCli(prompt, { model, files, timeoutMs: Math.max(timeoutMs, 180000) });
+  const withLabel = (f, part, text) => f.label ? [text(f.label), part] : [part];
   const p = PROVIDERS[provider];
   if (!p || !key) throw new Error('AI 키가 설정되지 않았습니다.');
   model = model || p.model;
   if (provider === 'anthropic') {
-    const blocks = files.map(f => f.mime === 'application/pdf'
+    const blocks = files.flatMap(f => withLabel(f, f.mime === 'application/pdf'
       ? { type: 'document', source: { type: 'base64', media_type: f.mime, data: f.data } }
-      : { type: 'image', source: { type: 'base64', media_type: f.mime, data: f.data } });
+      : { type: 'image', source: { type: 'base64', media_type: f.mime, data: f.data } }, text => ({ type: 'text', text })));
     const j = await post('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      { model, max_tokens: 8000, messages: [{ role: 'user', content: [...blocks, { type: 'text', text: prompt }] }] }, 90000);
+      { model, max_tokens: maxTokens, messages: [{ role: 'user', content: [...blocks, { type: 'text', text: prompt }] }] }, timeoutMs);
     if (j.stop_reason === 'max_tokens') throw new Error('AI 답이 너무 길어 잘렸어요 (영수증이 아주 많은 파일). 파일을 나눠 다시 해 주세요.');
     return (j.content || []).map(c => c.text || '').join('');
   }
   if (provider === 'openai') {
     if (files.some(f => f.mime === 'application/pdf')) throw new Error('OpenAI 로는 PDF 영수증을 읽지 못해요. 설정에서 Gemini 를 써 주세요.');
     const j = await post('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${key}` },
-      { model, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.map(f => ({ type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } }))] }] }, 90000);
+      { model, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.flatMap(f => withLabel(f, { type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } }, text => ({ type: 'text', text })))] }] }, timeoutMs);
     return j.choices[0].message.content;
   }
   const models = [model, ...(p.fallback || []).filter(m => m !== model)];
@@ -169,7 +170,7 @@ async function completeWithFiles({ provider, model, key }, prompt, files) {
   for (const m of models) {
     try {
       const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { 'x-goog-api-key': key },
-        { contents: [{ parts: [...files.map(f => ({ inline_data: { mime_type: f.mime, data: f.data } })), { text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } }, 90000);
+        { contents: [{ parts: [...files.flatMap(f => withLabel(f, { inline_data: { mime_type: f.mime, data: f.data } }, text => ({ text }))), { text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } }, timeoutMs);
       return geminiText(j);
     } catch (e) { last = e; if (!e.timeout && !/\((?:429|500|502|503|504)\)|aborted/.test(e.message)) throw e; }
   }
@@ -363,4 +364,7 @@ async function draftReport(ai, draft, memo) {
   return R.extractYaml(await complete(ai, R.reportPrompt(rest) + memo));
 }
 
-module.exports = { firstNum, PROVIDERS, claudeCandidates, findClaude, complete, completeWithFiles, readReceipt, readPurchaseOrder, readProductPage, draftPurchase, draftApply, draftReport, draftVisitor, pickPui, draftPui };
+// jfif: 윈도우 크롬·엣지가 JPEG 를 저장하는 확장자
+const PROOF_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' };
+
+module.exports = { PROOF_MIME, jsonOf, firstNum, PROVIDERS, claudeCandidates, findClaude, complete, completeWithFiles, readReceipt, readPurchaseOrder, readProductPage, draftPurchase, draftApply, draftReport, draftVisitor, pickPui, draftPui };

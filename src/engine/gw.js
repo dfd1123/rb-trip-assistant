@@ -12,6 +12,8 @@ const APPROVE_PATH = '/#/HP/NPC1025/NCA0019';
 const COMPOSE_PATH = '/#/UB/UB/UBA0000?specialLnb=Y&moduleCode=UB&menuCode=UBA&pageCode=UBA6000';   // 전자결재 › 결재작성 (전체 양식)
 const RESOLUTION_PATH = '/#/HP/NPC1030/NCA0020';   // 결의서입력: 전송된 결의 → [결재상신]   // 품의서승인(복수): 승인된 품의 → [결의서전송/취소]
 const { capToBudget, planPayees, PAY_MODES, InputError, PROJECT_ITEM } = require('./rules');
+const { commentRow } = require('./review');
+const PICS = new Map();   // 받아 둔 프로필 사진 (앱을 끄면 사라짐)
 // 확인창(OBTConfirm·'…?' 창) 안의 [확인]/[예] 위치. 없으면 null. 화면 전체에서 '마지막 확인'을 고르면 결의서전송 창 맨 아래 [확인]이 눌려 창이 닫힌다
 // (실제 덤프로 확인: 확인창 버튼이 DOM 에서 창 버튼보다 앞에 있음 — 2026-10-22)
 const CONFIRM_OK = `() => { const m = x => vis(x) && /하시겠습니까|습니까\\s*\\?|\\?\\s*(취소|확인|예|아니오)/.test(x.innerText || '') && !/OBTDialog_bottomButton/.test(x.className);
@@ -605,10 +607,11 @@ class Amaranth {
   // wehago-sign = Base64(HmacSHA256(token + tid + timestamp + pathname, <세션 서명키>)). 인증값은 1회용.
   // 토큰·서명키는 이 앱의 그룹웨어 창 세션(persist:gw)이 로그인하며 받은 값이다.
   // 호출은 그룹웨어 페이지 안에서(같은 출처) 한다 — 브라우저가 붙이는 쿠키·언어 헤더가 실제 화면 요청과 똑같아야 서버가 같은 SQL 을 만든다.
-  async apiCall(path, body, menuCode = 'NPC1023') {
+  /** opt.form: multipart 로 보내고 파일(base64)로 받음 */
+  async apiCall(path, body, menuCode = 'NPC1023', opt = {}) {
     const p = this.page;
     if (!p.url().startsWith(this.baseUrl)) { await p.goto(this.baseUrl); await sleep(1500); }   // 처음 한 번만
-    const r = await p.eval(async (base, path, body, menuCode) => {
+    const r = await p.eval(async (base, path, body, menuCode, opt) => {
       const ck = n => (document.cookie.split('; ').find(c => c.startsWith(n + '=')) || '').slice(n.length + 1);
       const token = decodeURIComponent(ck('oAuthToken')), key = decodeURIComponent(ck('signKey'));
       if (!token || !key) return { error: '로그인 세션 없음' };
@@ -617,13 +620,18 @@ class Amaranth {
       const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
       const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(token + tid + ts + path));
       const sign = btoa(String.fromCharCode(...new Uint8Array(sig)));
-      const res = await fetch(base + path, { method: 'POST', credentials: 'include', body: JSON.stringify(body), headers: {
-        'Content-type': 'application/json', Authorization: 'Bearer ' + token, 'transaction-id': tid, timestamp: ts, 'wehago-sign': sign,
+      const form = opt.form && Object.entries(body).reduce((f, [k, v]) => (f.append(k, v), f), new FormData());
+      const res = await fetch(base + path, { method: 'POST', credentials: 'include', body: form || JSON.stringify(body), headers: {
+        ...(form ? {} : { 'Content-type': 'application/json' }), Authorization: 'Bearer ' + token, 'transaction-id': tid, timestamp: ts, 'wehago-sign': sign,
         'Access-Domain': location.origin, 'menu-code': menuCode, 'use-multilang': 'false' } });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok || (j.resultCode !== 0 && j.resultCode !== 200)) return { error: `API ${res.status}: ${(j.resultMsg || j.message || JSON.stringify(j)).slice(0, 300)}` };   // /gw/ 쪽은 200 을 성공으로 쓴다
+      if (form && res.ok && !/json/i.test(res.headers.get('content-type') || '')) {
+        const b = await res.blob(); if (!b.size) return { error: '빈 파일' };
+        return { data: await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = () => no(fr.error); fr.readAsDataURL(b); }) };
+      }
+      const raw = await res.text(); let j; try { j = JSON.parse(raw) || {}; } catch (e) { j = { message: raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() }; }
+      if (form || !res.ok || (j.resultCode !== 0 && j.resultCode !== 200)) return { error: `API ${res.status}: ${(j.resultMsg || j.message || JSON.stringify(j)).slice(0, 300)}` };   // /gw/ 쪽은 200 을 성공으로 쓴다
       return { data: j.resultData };
-    }, this.baseUrl, path, body, menuCode);
+    }, this.baseUrl, path, body, menuCode, opt);
     if (!r || r.error) throw new Error((r && r.error) || 'API 호출 실패');
     return r.data;
   }
@@ -648,6 +656,51 @@ class Amaranth {
       if (list.length < 100 || (total && out.length >= total)) break;   // totalCount 가 없으면 100건 미만이 나올 때까지 (전엔 첫 장에서 끝났음)
     }
     return out;
+  }
+
+  /** 로그인한 사람의 소속 부서(팀) 이름. 그룹웨어 화면이 세션에 넣어 두는 userInfo.ucUserInfo.deptName. 못 읽으면 '' */
+  async apiMyDept() {
+    if (!this.page.url().startsWith(this.baseUrl)) { await this.page.goto(this.baseUrl); await sleep(1500); }
+    return (await this.page.waitFor(() => { try {
+      const find = (o, d) => { if (!o || typeof o !== 'object' || d > 5) return ''; if (o.ucUserInfo && o.ucUserInfo.deptName) return String(o.ucUserInfo.deptName); for (const v of Object.values(o)) { const r = find(v, d + 1); if (r) return r; } return ''; };
+      const u = JSON.parse(sessionStorage.getItem('userInfo') || 'null');
+      return find({ u }, 0) || (u && u.deptName ? String(u.deptName) : '');
+    } catch (e) { return ''; } }, [], { timeout: 8000 }).catch(() => '')) || '';
+  }
+
+  /** 미결문서(내가 결재할 차례) 최근 1년. 읽기만 함.
+   *  diag 를 주면 응답 모양만 담는다 — 남의 결재 문서라 제목·이름은 넣지 않음 */
+  async apiPendingDocs({ diag = null } = {}) {
+    const BOX = '1000900';   // 결재수신함
+    const menus = await this.apiCall('/gw/gw999A03', { dynamicYn: 'N', level: 2, menuType: null, moduleCode: 'UB', upperMenuNo: BOX }, 'UBA2000');
+    if (diag) diag.menus = (Array.isArray(menus) ? menus : []).map(m => ({ name: m.name, menuNo: m.menuNo, childCount: m.childCount }));
+    const menu = (Array.isArray(menus) ? menus : []).find(m => squash(m.name) === '미결문서');
+    if (!menu) throw new Error('그룹웨어에서 미결문서 메뉴를 못 찾았어요.');
+    const menuNo = String(menu.originMenuNo || menu.menuNo);
+    const ymd = d => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const to = new Date(), from = new Date(); to.setDate(to.getDate() + 1); from.setFullYear(from.getFullYear() - 1);
+    const out = new Map();
+    for (let page = 1; page <= 20; page++) {
+      const data = await this.apiCall('/eap/eap105A04', {
+        page: String(page), pageSize: '100', eaBoxId: Number(menu.childCount) ? String(menu.menuNo) : BOX, nMenuID: menuNo, sfrDt: ymd(from), stoDt: ymd(to),
+        sDocTp: '', searchCompSeq: '', searchBizSeq: '', sTitle: '', sContents: '', sUserNm: '', sDocSts: '', sDocNo: '', sDeptNm: '', sReceipt: '', sLineNm: '', sAll: '',
+        sFormId: ['0'], periodPicker: 'ARRIVED_DT', sortField: 'ARRIVED_DT', sortType: 'DESC', docContentsData: {}, item: {}, fDocSts: [], sReadYN: '', sExecYN: '',
+        useElasticSearch: false, useElasticSearch_new: false, pageCode: 'UBA1100', upperMenuNo: BOX, menuNo: String(menu.menuNo) }, 'UBA2020');
+      const box = (data && (data.map || data.list)) || {}, list = Array.isArray(box) ? box : box.list;
+      if (!Array.isArray(list)) throw new Error('미결문서 목록을 못 읽었어요 (그룹웨어 응답 모양이 달라요).');   // 빈 목록으로 보면 '결재할 문서 없음'으로 잘못 알림
+      if (diag && page === 1) Object.assign(diag, { dataKeys: Object.keys(data || {}), total: box.totalCount, read: list.length, arrived: list.map(d => String(d.ARRIVED_DT || '').slice(0, 16)), rowKeys: Object.keys(list[0] || {}), forms: [...new Set(list.map(d => d.FORM_NM))], status: [...new Set(list.map(d => d.DOC_STSNM))] });
+      const before = out.size;
+      for (const d of list) if (d.DOC_ID) out.set(String(d.DOC_ID), { docId: String(d.DOC_ID), formId: String(d.FORM_ID || ''), docNo: String(d.DOC_NO || ''), title: String(d.DOC_TITLE || '').replace(/[\x00-\x1f]/g, ''), form: String(d.FORM_NM || ''),
+        dept: String(d.DEPT_NM || ''), user: String(d.USER_NM || ''), status: String(d.DOC_STSNM || ''), date: String(d.ARRIVED_DT || d.REP_DT || '') });
+      if (list.length < 100 || out.size === before) break;
+    }
+    return [...out.values()];
+  }
+
+  /** 그룹웨어 메뉴 없이 결재 문서와 승인·반려 버튼만 있는 화면 주소 */
+  static docUrl(baseUrl, docId, formId) {
+    const q = new URLSearchParams({ MicroModuleCode: 'eap', docAuth: '0', docID: String(docId), formId: String(formId), pageCode: 'UBA1100', callComp: 'UBAP002', popupUUID: require('crypto').randomUUID() });
+    return `${baseUrl.replace(/\/$/, '')}/#/popup?${q}`;
   }
 
   /** 회계단위·부서·사번 {coCd, deptCd, empCd}: 품의서입력 화면 상단 "1000. (주)…" / "MBU1000. …" / "250303. …" 칸에서, 없으면 sessionStorage.userInfo 에서. 못 읽으면 null */
@@ -878,6 +931,65 @@ class Amaranth {
     if (!html.trim()) throw new Error('문서 본문 없음');
     return html;
   }
+  /** 결재 본문을 글자로: 표는 칸을 탭, 줄을 줄바꿈으로 */
+  async apiDocText(docId, formId) {
+    return this.page.eval(html => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('script,style').forEach(e => e.remove());
+      doc.querySelectorAll('input,textarea,select').forEach(e => e.replaceWith(/^(checkbox|radio)$/.test(e.type) ? (e.hasAttribute('checked') ? '[v]' : '[ ]') : e.tagName === 'SELECT' ? ((e.querySelector('option[selected]') || {}).textContent || '') : e.getAttribute('value') || e.textContent || ''));
+      doc.querySelectorAll('td,th').forEach(e => e.append('\t')); doc.querySelectorAll('tr,p,div,li,br').forEach(e => e.after('\n'));
+      return (doc.body.textContent || '').replace(/\u00a0/g, ' ').replace(/ +/g, ' ').replace(/[ \t]*\n\s*/g, '\n').replace(/\t[ \t]*/g, '\t').trim();
+    }, await this.apiDocHtml(docId, formId));
+  }
+  /** 로그인한 사람의 회사·사번 등 (첨부·댓글 API 가 본문에 요구함) */
+  apiMe() {
+    return this.page.eval(() => { const u = (JSON.parse(sessionStorage.getItem('userInfo') || '{}') || {}).ucUserInfo || {}; return Object.fromEntries(['groupSeq', 'compSeq', 'bizSeq', 'deptSeq', 'empSeq', 'langCode'].map(k => [k, u[k] == null ? '' : String(u[k])])); });
+  }
+  /** 참조 문서 (품의서 등) */
+  async apiRefDocs(docId) { const d = await this.apiCall('/eap/eap111A15', { docId }, 'UBA1100'); return (d && d.resultList) || []; }
+  /** 첨부 목록 [{ fileSn, name, ext }] */
+  async apiDocFiles(docId) {
+    const d = await this.apiCall('/eap/eap110A90', { docId }, 'UBA1100');
+    return ((d && d.list) || []).map(f => ({ fileSn: String(f.fileKey || ''), name: String(f.dispFileNm || ''), ext: String(f.fileExtsn || '').toLowerCase() }));
+  }
+  /** 첨부 하나를 base64 로. PC 에 파일로 남기지 않음 */
+  async apiDownload(docId, fileSn) {
+    const { compSeq, empSeq } = await this.apiMe();
+    return this.apiCall('/ecm/ecm001A03', { authKeyMap: JSON.stringify({ compSeq, empSeq, docId, migYn: '0' }), fileSn, moduleGbn: 'EAP', isPreview: 'false' }, 'UBA1100', { form: true });
+  }
+  /** 문서에 달린 댓글 원본 목록 */
+  async apiDocComments(docId) {
+    const { langCode, ...companyInfo } = await this.apiMe();
+    const j = await this.apiCall('/gw/api/gw026A03', { companyInfo, langCode: langCode || 'kr', moduleGbnCode: 'eap', moduleSeq: docId, commentType: '', commentSeq: '', sort: 'D', searchWay: 'D', pageSize: 1000 }, 'UBA1100');
+    const list = j && j.commentList;
+    if (!Array.isArray(list)) throw new Error('댓글 목록을 못 읽었어요.');
+    return list;
+  }
+
+  /** 댓글에서 부를 수 있는 사람 찾기. scope: 문서의 댓글 칸이 정한 범위 (reviewView.mentionScope). @all(전체)은 넣지 않음 */
+  async apiMentionPeople(scope, empName) {
+    const j = await this.apiCall('/gw/gw015A34', { ...scope, empName, menAllUseYn: 'N', pageSize: 10, cursorValue: 0, empNameEquals: 'false', searchSeq: 1 }, 'UBA1100');
+    return ((j && j.mentionList) || []).filter(p => p.empSeq && p.empName).map(p => ({ compSeq: String(p.compSeq || ''), deptSeq: String(p.deptSeq || ''), empSeq: String(p.empSeq), empName: String(p.empName), dept: String(p.dispDeptName || '') }));
+  }
+
+  /** 화면에 보일 댓글. 프로필 사진은 앱 화면이 그룹웨어 로그인 밖이라 여기서 받아 data: 로 넘김 (못 받으면 빈 값 → 이름 첫 글자) */
+  async apiCommentRows(docId) {
+    const rows = (await this.apiDocComments(docId)).map(commentRow), need = [...new Set(rows.map(r => r.pic))].filter(id => id && !PICS.has(id));
+    if (need.length) {
+      const { groupSeq } = await this.apiMe();
+      const got = await this.page.eval(async (base, group, ids) => Promise.all(ids.map(async id => {
+        try {
+          const res = await fetch(`${base}/gw/contentsImgController/download/${encodeURIComponent(group)}/empPic/thum_${encodeURIComponent(id)}`, { credentials: 'include', signal: AbortSignal.timeout(5000) });
+          const b = await res.blob(); if (!res.ok || !b.size || /json|text/i.test(b.type)) return '';
+          return await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok('data:image/jpeg;base64,' + String(fr.result).split(',')[1]); fr.onerror = () => ok(''); fr.readAsDataURL(b); });
+        } catch (e) { return ''; }
+      })), this.baseUrl, groupSeq, need).catch(() => []);
+      need.forEach((id, i) => got[i] && PICS.set(id, got[i]));
+      this.log(`댓글 프로필 사진 ${got.filter(Boolean).length}/${need.length}장`);
+    }
+    return rows.map(r => ({ ...r, pic: PICS.get(r.pic) || '' }));
+  }
+
   async apiVisitorDoc(docId, formId) { return this.page.eval(VISITOR_READ_JS, await this.apiDocHtml(docId, formId)); }
 
   /** 결재 문서를 그룹웨어 문서 창 그대로 띄우고 [인쇄 › 결재문서]를 누른다 (그룹웨어 인쇄와 같은 모양·PDF 파일 이름).

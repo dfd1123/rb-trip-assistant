@@ -9,6 +9,8 @@ const path = require('path');
 
 const FIX = path.join(__dirname, '..', 'fixtures');
 const saved = [];
+let pending = [];     // 미결문서 (setPending)
+let review = { docs: {}, files: {} };   // 결재 검토용 본문·참조·첨부·댓글 (setReview)
 let settle = null;   // 정산 화면 상태 (settle.js). 테스트가 setSettle 로 넣고 getSettle 로 읽음
 
 const INDEX = `<!doctype html><html><head><meta charset="utf-8"><title>Amaranth 10 (mock)</title><style>
@@ -36,15 +38,37 @@ window.fetch=async(url,opt)=>{ const u=String(url);
     return new Response(JSON.stringify({resultCode:0,resultData:{resultList:DEPTS.map(([c,n])=>({mgtCd:c,mgtNm:n,printCd:c,printNm:n,bottomCd:'',bottomNm:''}))}}),{status:200,headers:{'Content-Type':'application/json'}});
   if(u.endsWith('/eap/eap107A04')){ const docs=JSON.parse(localStorage.docs||'[]');   // 상신문서 목록 (테스트가 localStorage.docs 로 넣음: DOC_NO·FORM_NM·DOC_TITLE)
     return new Response(JSON.stringify({resultCode:200,resultData:{list:{list:docs,totalCount:docs.length}}}),{status:200,headers:{'Content-Type':'application/json'}}); }
+  const ok=d=>new Response(JSON.stringify({resultCode:0,resultData:d}),{status:200,headers:{'Content-Type':'application/json'}});
+  if(u.endsWith('/gw/gw999A03')) return ok([{name:'미결문서',menuNo:'1001000',childCount:0,originMenuNo:null},{name:'기결문서',menuNo:'1001100',childCount:0,originMenuNo:null}]);
+  if(['eap111A15','eap110A90','gw026A03','ecm001A03'].includes(u.split('/').pop())||(u.endsWith('/eap/eap111A19')&&!localStorage.docs)){   // 결재 검토용 (setReview)
+    const f=opt.body instanceof FormData, id=f?opt.body.get('fileSn'):(b=>b.docId||b.moduleSeq)(JSON.parse(opt.body)), r=await realFetch('/review?kind='+u.split('/').pop()+'&id='+encodeURIComponent(id)).then(r=>r.json());
+    if(f) return r==null?new Response('{"resultCode":500}',{status:200,headers:{'Content-Type':'application/json'}}):new Response(Uint8Array.from(atob(r),c=>c.charCodeAt(0)),{status:200,headers:{'Content-Type':'application/octet-stream'}});
+    return ok(r); }
+  if(u.endsWith('/gw/gw015A34')){ const b=JSON.parse(opt.body), all=[['11','홍길동','시험팀'],['12','홍길순','시험팀'],['21','홍길동','개발팀']];   // 댓글에서 부를 사람 찾기. 문서가 정한 범위를 안 보내면 실제처럼 아무도 안 나옴
+    return ok({searchSeq:b.searchSeq,mentionList:b.compFilter!=='1000'?[]:all.filter(p=>p[1].includes(b.empName)).map(([empSeq,empName,dispDeptName],i)=>({compSeq:'1000',deptSeq:'D'+empSeq,empSeq,empName,dispEmpName:null,dispDeptName,rowNum:i+1}))}); }
+  if(u.endsWith('/eap/eap105A04')){ if(JSON.parse(opt.body).nMenuID!=='1001000') return ok({map:{list:[],totalCount:0}});   // 미결함은 서버에 있음 (문서 창에서 처리하면 빠짐)
+    const list=await realFetch('/pending').then(r=>r.json()); return ok({map:{list,totalCount:list.length}}); }
   return realFetch(url,opt); };
 function route(){
-  if(localStorage.auth){ document.cookie='oAuthToken=mock-token; path=/'; document.cookie='signKey=mock-key; path=/'; sessionStorage.userInfo=JSON.stringify({coCd:'1000',deptCd:'MBU1000',empCd:'250303'}); }
+  if(localStorage.auth){ document.cookie='oAuthToken=mock-token; path=/'; document.cookie='signKey=mock-key; path=/'; sessionStorage.userInfo=JSON.stringify({coCd:'1000',deptCd:'MBU1000',empCd:'250303',ucUserInfo:{deptName:localStorage.dept||'개발 2팀'}}); }
   if(!localStorage.auth){ if(location.hash!=='#/login') location.hash='#/login'; return loginPage(); }
   if(location.hash.startsWith('#/HP/NPC1023/NCA0018')) return budget();
+  if(location.hash.startsWith('#/popup?')) return docPopup();
   if(window.settleRoute && window.settleRoute(location.hash)) return;
   if(window.composeRoute && window.composeRoute(location.hash)) return;
   $('#app').innerHTML='<h1>일정 HOME</h1>';
 }
+// 결재 문서 창: 실제처럼 처리 요청 뒤 부모 창이 없으면 스스로 닫음
+function docPopup(){ const id=new URLSearchParams(location.hash.split('?')[1]).get('docID');
+  $('#app').innerHTML='<button id="ok">승인</button> <button id="no">반려</button><h1>결재 문서 '+id+'</h1>';
+  // 실제 댓글 부품(그룹웨어 588 묶음)과 같은 모양: [등록]을 누르면 묻지 않고 바로 저장, 저장하는 동안 버튼이 막힘
+  if(id!=='3') $('#app').insertAdjacentHTML('beforeend','<div class="commentBox"><div id="commentDiv"><div class="write_area"><div id="rpWriteDiv" class="rpWrite"><div id="rpTextArea"><div id="rpText" class="rpText" contenteditable="true"></div><div id="rpFnc"><div class="reCompBtn"><button type="button"><div><span>등록</span></div></button></div></div></div></div></div></div></div>');
+  if(id!=='3') $('#rpText')['__reactFiber$mock']={return:{stateNode:{props:{param:{params:{compFilterMen:'1000',bizFilterMen:'',deptFilterMen:'',empFilterMen:'',dutyFilterMen:'',posiFilterMen:'',includeSubDeptYn:'Y'}}}}}};
+  if(id!=='3') $('.commentBox button').onclick=e=>{ const b=e.currentTarget, t=$('#rpText'), k=t.cloneNode(true), recv=[]; if(!t.innerHTML.trim()) return; b.disabled=true;
+    for(const m of k.querySelectorAll('[name=mentionSpan]')){ recv.push(['compseq','deptseq','empseq'].map(a=>m.getAttribute(a)).join()); m.outerHTML='|>@empseq="'+m.getAttribute('empseq')+'",name="'+m.getAttribute('value')+'"@<|'; }
+    const c=k.textContent;
+    setTimeout(()=>realFetch('/review-comment',{method:'POST',body:JSON.stringify({id,contents:c,recv})}).then(()=>realFetch('/gw/api/gw026A01',{method:'POST'})).then(()=>{ t.innerHTML=''; b.disabled=false; }),300); };
+  for(const b of ['ok','no']) $('#'+b).onclick=async()=>{ await realFetch('/eap/eap110A21',{method:'POST',body:id}); if(b==='ok') setTimeout(()=>window.close(),10); }; }
 // 로그인: 아이디 → [다음] → 비밀번호 (두 단계). 테스트 계정 tester / pw1234
 function loginPage(){
   $('#app').innerHTML='<h1>로그인</h1><div id="lg"><input type="text" id="uid" placeholder="아이디"> <button id="next">다음</button></div><p id="lgerr"></p>';
@@ -217,6 +241,16 @@ function start(port = 0) {
     const send = (body, type = 'text/html; charset=utf-8') => { res.writeHead(200, { 'Content-Type': type }); res.end(body); };
     if (req.url === '/settle.js') return send(fs.readFileSync(path.join(__dirname, 'settle.js'), 'utf8'), 'text/javascript; charset=utf-8');
     if (req.url === '/settle/state' && req.method === 'POST') { let b = ''; req.on('data', c => b += c); req.on('end', () => { settle = JSON.parse(b); res.end('ok'); }); return; }
+    if (req.url === '/review-comment') { let b = ''; req.on('data', x => b += x); return req.on('end', () => { const { id, contents, recv } = JSON.parse(b), d = review.docs[id] = review.docs[id] || {};
+      d.comments = [{ commentSeq: `n${(d.comments || []).length}`, depth: 1, empName: '나회계', deptName: '회계팀', createDate: '2026-12-18 10:00:00', contents, recv }, ...(d.comments || [])]; send('{}', 'application/json'); }); }
+    if (req.url.startsWith('/review?')) {
+      const q = new URL(req.url, 'http://x').searchParams, id = q.get('id'), d = review.docs[id] || {};
+      return send(JSON.stringify({ eap111A19: { docContents: { basicHtml: d.html || '' } }, eap111A15: { resultList: (d.refs || []).map(r => ({ docId: r, formId: '9', docTitle: '품의 ' + r })) },
+        eap110A90: { list: (d.files || []).map(f => ({ fileKey: f.sn, dispFileNm: f.name, fileExtsn: f.ext })) }, gw026A03: { commentList: d.comments || [] }, ecm001A03: review.files[id] ?? null }[q.get('kind')]), 'application/json');
+    }
+    if (req.url.endsWith('/empPic/thum_p1')) return send(fs.readFileSync(path.join(__dirname, '../../src/ui/public/favicon.png')), 'application/octet-stream');
+    if (req.url === '/pending') return send(JSON.stringify(pending), 'application/json');
+    if (req.url === '/eap/eap110A21') { let b = ''; req.on('data', c => b += c); req.on('end', () => { pending = pending.filter(d => String(d.DOC_ID) !== b); res.end('{"resultCode":0}'); }); return; }
     if (req.url === '/settle/state') return send(JSON.stringify(settle), 'application/json');
     if (req.url === '/' || req.url.startsWith('/?')) return send(INDEX.replace('__SEARCH__', process.env.MOCK_SEARCH || 'button'));
     if (req.url.startsWith('/popup.html')) return send(POPUP);
@@ -230,4 +264,4 @@ function start(port = 0) {
   return new Promise(r => srv.listen(port, '127.0.0.1', () => r({ srv, url: `http://127.0.0.1:${srv.address().port}`, saved })));
 }
 
-module.exports = { start, setSettle: s => { settle = s; }, getSettle: () => settle };
+module.exports = { start, setPending: p => { pending = p; }, setReview: r => { review = r; }, setSettle: s => { settle = s; }, getSettle: () => settle };

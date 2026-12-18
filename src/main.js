@@ -22,6 +22,7 @@ let Q = require('./engine/quick');
 let AI = require('./engine/ai');
 const updater = require('./updater');
 let GW = require('./engine/gw');
+const { createReviewView } = require('./reviewView');
 /** 개발 중: 엔진 코드가 바뀌면 앱을 다시 켜지 않고 모듈만 다시 읽는다 (작업이 없을 때만) */
 function reloadEngine() {
   for (const k of Object.keys(require.cache)) if (k.startsWith(path.join(__dirname, 'engine') + path.sep) && k.endsWith('.js')) delete require.cache[k];
@@ -32,7 +33,9 @@ function reloadEngine() {
 const ICON = path.join(__dirname, '..', 'assets', 'icon-512.png');
 app.setName('와니의 결재 도우미');   // 개발 모드에서도 메뉴·알림에 앱 이름
 if (process.platform === 'win32') app.setAppUserModelId('com.rainbowrobotics.tripassistant');   // 설치 바로가기와 같은 ID 여야 윈도우가 알림을 띄움 (package.json build.appId)
-let mainWin = null, gwWin = null, store = null;
+let mainWin = null, gwWin = null, store = null, reviewView = null;
+let reviewRows = [];         // 마지막으로 읽은 미결 목록 (검토할 문서 정보는 화면이 아니라 여기서)
+let reviewAllowed = false;   // 회계팀 확인 결과. 파일에 저장하지 않고 로그인마다 다시 확인
 
 // 데이터 폴더는 앱 이름과 무관하게 고정 (이름을 바꿔도 설정·로그인 유지). 예전 이름 폴더가 있으면 옮겨온다.
 {
@@ -52,14 +55,16 @@ function quitWhenPopupsClosed() {
   if (!open().length) return app.quit();
   const t = setInterval(() => { if (mainWin) return clearInterval(t); if (!open().length) { clearInterval(t); app.quit(); } }, 1000);   // 윈도우·리눅스는 닫거나 내리면 화면 밖으로 옮길 뿐이라 이벤트가 없음 → 1초마다 봄
 }
+let uiReady = Promise.resolve();   // 개발: 화면(src/ui)을 처음 만들 때까지 기다림 (watchUi)
 function createMain() {
   mainWin = new BrowserWindow({
     width: 1200, height: 880, minWidth: 900, minHeight: 640, icon: ICON, title: '와니의 결재 도우미',
     autoHideMenuBar: true, backgroundColor: '#f4f6f9',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  mainWin.on('closed', () => { mainWin = null; if (process.platform !== 'darwin' && !keepInBackground()) quitWhenPopupsClosed(); });   // 숨긴 그룹웨어 창이 있어도 종료 (자동 반복이 켜져 있으면 트레이에 남음)
+  uiReady.then(() => { if (mainWin) mainWin.loadFile(path.join(__dirname, '..', 'app', 'renderer', 'index.html')); });
+  mainWin.webContents.on('did-start-navigation', e => { if (e.isMainFrame && !e.isSameDocument && reviewView) reviewView.close(); });   // 화면을 새로 그리면 고른 문서를 잊으므로 얹은 화면도 닫음. did-start-loading 은 주소(#/탭)만 바뀌어도 옴
+  mainWin.on('closed', () => { if (reviewView) reviewView.close(); mainWin = null; if (process.platform !== 'darwin' && !keepInBackground()) quitWhenPopupsClosed(); });   // 숨긴 그룹웨어 창이 있어도 종료 (자동 반복이 켜져 있으면 트레이에 남음)
   if (process.env.TRIP_ASSISTANT_SMOKE) {           // CI/개발용: 화면 캡처 후 종료
     mainWin.webContents.on('console-message', (...a) => { const m = a[0] && a[0].message !== undefined ? a[0].message : a[2]; console.log('[renderer]', m); });
     mainWin.webContents.once('did-finish-load', async () => {
@@ -251,9 +256,9 @@ let job = null;
 // 화면에 안 보이게 도는 작업(목록 갱신·환원 점검 등). 사람이 시킨 작업이 오면 양보한다 — 전엔 "작업창의 [취소]를 누르라"고 했는데 숨은 작업이라 누를 곳이 없었음
 // 끊어도 되돌릴 게 없는 작업(그룹웨어에 아무것도 안 만듦): 사람 확인을 기다리던 중이어도 새 작업이 오면 취소하고 넘어감
 const PREEMPTIBLE_JOBS = new Set(['fare', 'login', 'receipts', 'po-read', 'url-read']);
-const BACKGROUND_JOBS = new Set(['gw-list', 'gw-profile', 'refund-check', 'purchase-list', 'visitor-list', 'report-load', 'settle-approvals', 'pui-draft', 'pui-items']);
+const BACKGROUND_JOBS = new Set(['gw-list', 'gw-profile', 'refund-check', 'purchase-list', 'visitor-list', 'report-load', 'settle-approvals', 'pui-draft', 'pui-items', 'review-list', 'review-run']);
 // 그중 다른 '뒤 작업'이 끊으면 안 되는 것 (사람이 누른 초안·보고서 불러오기 — 끊기면 결과가 말없이 사라짐). 사람이 시킨 작업은 끊을 수 있음
-const NO_PREEMPT = new Set(['pui-draft', 'report-load', 'gw-profile']);
+const NO_PREEMPT = new Set(['pui-draft', 'report-load', 'gw-profile']);   // review-run 은 몇 분씩 돌아서 다른 작업에 자리를 내주고, 끝나면 남은 문서부터 이어서 함
 // 시작 요청은 하나씩 차례로: 앞 작업이 멈추길 기다리는 사이 두 번째 요청이 오면 둘 다 새 작업을 만들어 같은 창을 동시에 만졌음 (자가 테스트 2026-10-28).
 // 차례로 처리하면 뒤 요청은 앞 요청이 시작한 작업을 보고 판단한다 (교통비 조회는 마지막 것이 이김)
 let startChain = Promise.resolve();
@@ -326,6 +331,7 @@ async function reportApi(j, rec) {
 /** kind: 'error'(작업 실패) | 'stuck'(사람에게 넘김). 같은 작업에서 같은 내용은 한 번만 */
 async function reportJob(j, kind, detail) {
   try {
+    if (j.kind.startsWith('review')) return;   // 남의 결재 문서가 화면 캡처·HTML 에 담겨 슬랙으로 나가지 않게
     const { token, channel } = slackKeys(); if (!token || !channel) return;
     // 정상 안내는 안 보냄: 로그인이 안 돼 있어 사람에게 로그인 맡김 (비밀번호 미저장·세션 만료는 고칠 게 아님)
     if (kind === 'stuck' && /로그인되어 있지 않아요|직접 로그인해 주세요|로그인이 필요/.test(String(detail))) return;
@@ -360,8 +366,57 @@ async function reportDone(j) {
   } catch (e) { console.log('[report] 완료 알림 보내기 실패:', e.message); }
 }
 
+// ---------- 결재 검토 (회계팀) ----------
+const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
+const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
+async function loadReviewRows(env) {
+  const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close(); return r;
+}
+async function reviewComments(docId, rows = false) {
+  needReview(); if (!reviewRows.some(r => r.docId === String(docId))) throw new Error('목록에 없는 문서예요.');
+  return gwFor(false)[rows ? 'apiCommentRows' : 'apiDocComments'](String(docId));
+}
+async function reviewPeople(docId, q) {
+  needReview(); if (!q) return [];
+  const list = await gwFor(false).apiMentionPeople(await reviewView.mentionScope(docId), q);
+  devLog(`댓글에서 부를 사람 ${list.length}명`);
+  return list;
+}
+/** 사람이 [댓글 등록]을 누른 글을 문서 화면의 그룹웨어 댓글 칸으로 등록 (알림 대상·권한은 그룹웨어가 정함). 목록에 새로 생겼는지로 확인 */
+async function postReviewComment(docId, body) {
+  const { commentRow } = require('./engine/review'), same = t => String(t).replace(/\s+/g, '');
+  const parts = [].concat(body || []).map(p => p && p.empSeq ? Object.fromEntries(['compSeq', 'deptSeq', 'empSeq', 'empName'].map(k => [k, String(p[k] || '')])) : String(p || ''));
+  const text = parts.map(p => p.empSeq ? `@${p.empName}` : p).join('').trim();
+  if (!text) throw new Error('댓글 내용을 적어 주세요.');
+  const before = new Set((await reviewComments(docId)).map(c => String(c.commentSeq)));
+  await reviewView.comment(docId, parts);
+  for (let i = 0; i < 10; i++) {
+    await new Promise(r => setTimeout(r, 700));
+    const list = await reviewComments(docId).catch(() => []);
+    if (list.some(c => !before.has(String(c.commentSeq)) && same(commentRow(c).text) === same(text))) {
+      if (store.reviews()[docId]) store.saveReview(docId, { request: '' });   // 올린 문구는 앱을 다시 켜도 또 채우지 않음
+      return { list: await reviewComments(docId, true) };
+    }
+  }
+  await reviewView.showComments();
+  throw new Error('댓글이 등록됐는지 확인하지 못했어요. 문서의 댓글 칸을 확인해 주세요. 이미 올라갔으면 다시 누르지 마세요.');
+}
+function startReview(body) {
+  needReview();
+  const cfg = store.config(), ai = aiSettings(cfg);
+  if (!ai) throw new Error(needAi(cfg, 'AI 검토는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
+  const ids = new Set((body.ids || []).map(String)), docs = reviewRows.filter(r => r.review && ids.has(r.docId));
+  if (!docs.length) throw new Error('검토할 문서가 없어요.');
+  const send = d => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-progress', d); };
+  return startJob('review-run', env => runner.runReviewDocs(env, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
+    if (state === 'done') review = store.saveReview(docId, { ...review, error: '', reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label });
+    if (state === 'error') review = store.saveReview(docId, { error });
+    send({ docId, state, review });
+  } }), body.title);
+}
+
 // ---------- 영수증 자동 분류 ----------
-const PROOF_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' };   // jfif: 윈도우 크롬·엣지가 JPEG 를 저장하는 확장자
+const { PROOF_MIME } = AI;
 /** 고른 뒤 옮기거나 지운 파일: 작업을 시작하기 전에 이름을 알려 준다 ("ENOENT: no such file…" 대신) */
 function assertFilesExist(paths, what) {
   const fs = require('fs');
@@ -433,6 +488,8 @@ async function gwLogin({ id, pw, save }) {
     if (!(await gw.autoLogin(id, pw))) return { loggedIn: false, error: '로그인에 실패했어요. 아이디·비밀번호를 확인하거나 [그룹웨어 창에서 직접 로그인]을 써 주세요.' };
   }
   let note = '';
+  reviewAllowed = false;   // 다른 계정일 수 있음
+  if (store.config().lastLoginId && store.config().lastLoginId !== id) store.clearReviews();
   store.saveConfig({ lastLoginId: id });   // 지금 로그인한 계정 (비밀번호 저장 안 해도) — 내 정보가 이 계정 것인지 비교용
   if (save) {
     if (safeStorage.isEncryptionAvailable()) { store.saveConfig({ gwId: id, gwPwEnc: safeStorage.encryptString(pw).toString('base64') }); sessionCreds = null; }
@@ -542,9 +599,17 @@ async function quickReport(id, memo) {
 }
 
 // ---------- dev: 파일이 바뀌면 자동 반영 ----------
-// 화면(renderer) 파일 → 창 새로고침, 엔진/메인 파일 → 앱 재시작
+/** 화면(src/ui)을 만들고, 고칠 때마다 다시 만들어 창을 새로고침. 앱이 꺼지면 같이 꺼짐 (scripts/ui-watch.mjs) */
+function watchUi() {
+  let first = true;
+  return new Promise(ready => {
+    const w = require('child_process').fork(path.join(__dirname, '..', 'scripts', 'ui-watch.mjs'), { execPath: process.env.npm_node_execpath || 'node' });
+    w.on('message', m => { if (!first && m === 'ok' && mainWin && !mainWin.isDestroyed()) mainWin.webContents.reloadIgnoringCache(); first = false; ready(); });
+    w.on('error', e => { console.error('[dev] 화면 빌드를 못 켰어요:', e.message); ready(); }); w.on('exit', () => ready());
+  });
+}
+/** 엔진 파일 → 모듈 다시 읽기, 메인 파일 → 앱 재시작 */
 function watchForDev() {
-  // 개발 모드(yarn dev)에서 코드를 고치면 반영: renderer → 새로고침, engine/main → 앱 재시작.
   // macOS 파일 감시는 켜자마자 '방금 전 변경'을 다시 알려 줘서 재시작이 무한 반복될 수 있다 →
   // 실제로 이 앱이 켜진 뒤에 수정된 소스 파일(.js/.html/.css)일 때만 반응한다. 작업 중이면 끝날 때까지 미룬다.
   const fs = require('fs');
@@ -555,7 +620,7 @@ function watchForDev() {
   const reload = () => { if (jobBusy()) { if (!pending) { pending = true; console.log('[dev] 작업 중 — 끝나면 엔진 다시 읽음'); } return setTimeout(reload, 1000); } pending = false; try { reloadEngine(); } catch (e) { console.error('[dev] 엔진 다시 읽기 실패:', e.message); } };
   const restart = () => { if (jobBusy()) { console.log('[dev] main 코드가 바뀌었어요 — 작업 중이라 띠만 띄움'); if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('dev-stale'); return; } app.relaunch(); app.exit(0); };
   const watch = (target, recursive, action, only = () => true) => {
-    let timer = null;   // 감시마다 따로: 같이 쓰면 main 직후 renderer 가 바뀔 때 재시작이 새로고침에 덮여 사라짐
+    let timer = null;   // 감시마다 따로: 같이 쓰면 main 직후 engine 이 바뀔 때 재시작이 덮여 사라짐
     try {
       fs.watch(target, { recursive }, (_ev, f) => {
         const file = path.join(target, f || '');
@@ -565,11 +630,10 @@ function watchForDev() {
       });
     } catch (e) { console.warn('watch 실패:', target, e.message); }
   };
-  watch(path.join(__dirname, 'renderer'), true, () => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reloadIgnoringCache(); });
   watch(path.join(__dirname, 'engine'), true, reload);
   // 파일이 아니라 폴더를 감시: 편집기가 새 파일로 바꿔 저장하면 파일 감시는 끊김
-  watch(__dirname, false, restart, f => ['main.js', 'preload.js', 'updater.js'].includes(f));
-  console.log('[dev] 파일 변경 감시 중 (renderer → 새로고침, engine → 모듈 다시 읽기, main → 재시작)');
+  watch(__dirname, false, restart, f => ['main.js', 'preload.js', 'updater.js', 'reviewView.js'].includes(f));
+  console.log('[dev] 파일 변경 감시 중 (ui → 새로고침, engine → 모듈 다시 읽기, main → 재시작)');
 }
 
 // ---------- 화면 API ----------
@@ -653,7 +717,7 @@ async function route(p, body = {}) {
       if (viewWin && !viewWin.isDestroyed()) viewWin.destroy();
       const ses = session.fromPartition('persist:gw');
       await ses.clearStorageData(); await ses.clearCache();
-      sessionCreds = null;
+      sessionCreds = null; reviewAllowed = false; reviewRows = []; reviewView.close(); store.clearReviews();
       store.saveConfig({ gwPwEnc: '', gwUser: null, name: '', budgetDept: '', budgetDepts: [], profileOf: '', hasCar: null });   // 자차 여부도 사람마다 다르니 다시 물어봄
       return { ok: true };
     }
@@ -745,6 +809,19 @@ async function route(p, body = {}) {
       return { clicked: await gw.printApprovalDoc(String(body.docId || ''), String(body.formId || '')) };
     }
     case '/api/visitor/urgent': return { urgent: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || '')) && R.visitorUrgent(String(body.date)) };   // 전 영업일·당일 상신 → 긴급 방문 사유 필수 (공휴일 목록은 엔진에)
+    case '/api/job/review-list': return startJob('review-list', loadReviewRows, body.title);
+    case '/api/review/refresh':   // AI 검토가 도는 동안의 목록 갱신 (둘 다 읽기 요청이라 같이 돌아도 됨)
+      needReview(); if (jobBusy() && job.kind !== 'review-run') throw new Error('다른 작업이 진행 중이에요.');
+      return loadReviewRows({ gwWindow: () => gwWindow(false), cfg, ui: {}, log: devLog, debugDir: null, creds: gwCreds, dev: !app.isPackaged });
+    case '/api/job/review-run': return startReview(body);
+    case '/api/review/data': { needReview(); const ai = aiSettings(cfg); return { reviews: store.reviews(), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
+    case '/api/review/rules': needReview(); return { rules: reviewRules(store.saveConfig({ reviewRules: String(body.rules || '').trim().slice(0, 20000) })) };   // 비우면 기본 기준
+    case '/api/review/comments': return { list: await reviewComments(body.docId, true) };
+    case '/api/review/comment': return postReviewComment(String(body.docId), body.parts);
+    case '/api/review/people': return { list: await reviewPeople(String(body.docId), String(body.q || '').trim()) };
+    case '/api/review/open': needReview(); reviewView.open(GW.Amaranth.docUrl(cfg.baseUrl, body.docId, body.formId)); return { ok: true };
+    case '/api/review/place': reviewView.place(body.bounds); return { ok: true };
+    case '/api/review/close': reviewView.close(); return { ok: true };
     case '/api/job/visitor-list': return startJob('visitor-list', env => runner.runVisitorList(env, {}), body.title);
     case '/api/job/visitor': { R.parseVisitor(body.data || {}); return startJob('visitor', env => runner.runVisitor(env, body.data), body.title); }   // 결재선·상신은 사람이
     case '/api/job/receipts': {   // 영수증·증빙 여러 개 → AI 가 예산과목·금액·날짜 분류
@@ -891,6 +968,8 @@ app.whenReady().then(() => {
   // macOS Dock 아이콘은 번들 아이콘(build/icon.png, 애플 규격대로 둘레 여백 있음)을 그대로 쓴다.
   // 여기서 setIcon(꽉 찬 icon-512)으로 덮으면 다른 앱보다 크게 보인다. 개발 모드는 brand-dev-electron.js 가 같은 아이콘을 넣어 둔다.
   store = new Store(process.env.TRIP_ASSISTANT_DATA || app.getPath('userData'));
+  reviewView = createReviewView({ getWin: () => mainWin, partition: 'persist:gw', icon: ICON, onChanged: closed => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-changed', Boolean(closed)); } });
+  if (!app.isPackaged) uiReady = watchUi();
   const hidden = keepInBackground() && (process.argv.includes('--hidden') || app.getLoginItemSettings().wasOpenedAsHidden);   // 로그인 자동 시작: 창 없이 트레이로
   if (!hidden) createMain();
   syncBackground();

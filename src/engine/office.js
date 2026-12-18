@@ -6,7 +6,7 @@ const fs = require('fs');
 const zlib = require('zlib');
 
 function zipEntries(file) {
-  const buf = fs.readFileSync(file), out = new Map();
+  const buf = Buffer.isBuffer(file) ? file : fs.readFileSync(file), out = new Map();
   let p = 0;
   while (p + 30 <= buf.length && buf.readUInt32LE(p) === 0x04034b50) {
     const method = buf.readUInt16LE(p + 8), flags = buf.readUInt16LE(p + 6);
@@ -41,9 +41,8 @@ const unesc = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;
 // 변경 추적으로 지운 글자(w:del)·필드 코드(w:instrText)는 빼고, 줄바꿈(w:br)은 살림
 const xmlText = (xml, cellBreak) => unesc(String(xml).replace(/<w:del\b[^>]*\/>|<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, '').replace(/<w:instrText\b[^>]*\/>|<w:instrText\b[^>]*>[\s\S]*?<\/w:instrText>/g, '').replace(/<w:br\s*\/>/g, '\n').replace(/(<\/w:p>\s*)+<\/w:tc>/g, cellBreak).replace(/<\/w:tr>/g, '\n').replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, '\t').replace(/<[^>]+>/g, '')).replace(/\t+\n/g, '\n');
 
-/** .docx / .xlsx → 글자. 표는 칸을 탭으로, 줄은 줄바꿈으로 */
-function officeText(file) {
-  const ext = String(file).toLowerCase().split('.').pop();
+/** .docx / .xlsx (경로, 또는 Buffer 와 확장자) → 글자. 표는 칸을 탭으로, 줄은 줄바꿈으로 */
+function officeText(file, ext = String(file).toLowerCase().split('.').pop()) {
   if (ext !== 'docx' && ext !== 'xlsx') throw new Error('워드(.docx)·엑셀(.xlsx) 만 읽을 수 있어요. 옛 형식(.doc/.xls)은 저장할 때 새 형식으로 바꿔 주세요.');
   const z = zipEntries(file);
   if (ext === 'docx') {

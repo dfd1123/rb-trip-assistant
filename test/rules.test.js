@@ -1222,8 +1222,8 @@ test('버그 탐색 2026-11-22: 한 줄 메모 날짜·시각·동행자·사유
   assert.equal(A('내일 판교 회의 저녁 늦게 복귀').reason, '회의');
   assert.equal(Q.parseMode('모레 현대자동차 남양연구소 시험').mode, '');
   assert.deepEqual(Q.parseMode('법인차 스포티지 4241'), { mode: 'corporate', corporate_car: '스포티지(4241)', matched: [] });
-  const html = require('fs').readFileSync(require('path').join(__dirname, '../src/renderer/index.html'), 'utf8');
-  const shown = [...html.match(/<select id="a_corporate_car">([\s\S]*?)<\/select>/)[1].matchAll(/<option>([^<]+)<\/option>/g)].map(m => m[1]);
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../src/ui/components/options.jsx'), 'utf8');
+  const shown = [...src.match(/CORPORATE_CARS = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
   assert.deepEqual(shown, R.CORPORATE_CARS);   // 화면에서 고를 수 있는 차 = 양식에 있는 차 (없는 차를 고르면 본문에서 못 찾아 멈춤)
 });
 
@@ -1299,4 +1299,82 @@ test('접대비 한도 20만원 (빈 칸 아님, 0원 허용)', () => {
   assert.equal(R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 0 }] }).expenses[0].amount, 0);
   assert.throws(() => R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 200001 }] }), /최대 200,000원/);
   assert.throws(() => R.parseApply({ ...base, expenses: [{ item: 'entertainment', amount: 150000 }, { item: 'entertainment', amount: 60000 }] }), /최대/);
+});
+
+test('결재 검토 탭: 배포본은 회계팀만, 개발 실행은 모두', () => {
+  assert.equal(R.canReview('회계팀'), true);
+  assert.equal(R.canReview(' 회계 팀 '), true);
+  for (const d of ['개발 2팀', '회계팀지원', '', null, undefined]) assert.equal(R.canReview(d), false, String(d));
+  assert.equal(R.canReview('개발 2팀', true), true);
+});
+
+const RV = require('../src/engine/review');
+const ev = (id, amount, o = {}) => ({ id, name: `영수증${id}.jpg`, where: '결의서', kind: '카드매출전표', vendor: '가게', date: '2026-12-10', time: '12:00', place: '', currency: 'KRW', note: '', amount, ...o });
+const ans = (o = {}) => ({ amount: 30000, approved_amount: null, evidence: [{ id: 1, count: true, level: 'pass' }, { id: 2, count: true, level: 'pass' }], meals: [], checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], summary: '문제 없음', request: '', confidence: 0.9, ...o });
+const ctx = (o = {}) => ({ text: '금회집행액 30,000', evidence: [ev(1, 10000), ev(2, 20000)], rates: { breakfast: 8000, lunch: 15000, dinner: 15000 }, ...o });
+
+test('결재 검토 판정: 합계는 코드가 계산하고, 판정은 가장 나쁜 항목을 따름', () => {
+  assert.equal(RV.finalize(ans(), ctx()).verdict, 'pass');
+  const short = RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 15000)] }));
+  assert.equal(short.verdict, 'critical'); assert.match(short.summary, /5,000원 적어요/); assert.match(short.request, /5,000원 적어요/);
+  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 25000)] })).verdict, 'warning', '증빙이 더 많음');
+  assert.equal(RV.finalize(ans({ checks: [{ title: '대리운전비', level: 'fail', detail: 'x' }] }), ctx()).verdict, 'critical');
+  assert.equal(RV.finalize(ans({ checks: [{ title: 'x', level: 'great', detail: '' }] }), ctx()).verdict, 'warning', '모르는 값은 정상으로 안 봄');
+  assert.throws(() => RV.finalize(ans({ checks: [] }), ctx()), /검토 항목/);
+});
+
+test('결재 검토 판정: 못 읽은 자료·못 읽은 금액·외화·지어낸 금액이면 정상이 아님, 0원은 정상 값', () => {
+  assert.equal(RV.finalize(ans(), ctx({ unread: [{ name: 'a.hwp', why: '읽을 수 없는 형식' }] })).verdict, 'warning');
+  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, null), ev(2, 20000)] })).verdict, 'warning');
+  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 20000, { currency: 'USD' })] })).verdict, 'warning');
+  const made = RV.finalize(ans({ amount: 99999 }), ctx()); assert.equal(made.verdict, 'warning'); assert.equal(made.amount, null);
+  assert.equal(RV.finalize(ans({ amount: null }), ctx()).verdict, 'warning');
+  const zero = RV.finalize(ans({ amount: 0, evidence: [] }), ctx({ text: '금회집행액 0', evidence: [] })); assert.equal(zero.amount, 0); assert.equal(zero.verdict, 'pass');
+  assert.equal(RV.finalize(ans({ evidence: [] }), ctx()).verdict, 'warning', '맞는 증빙 없음');
+});
+
+test('결재 검토 판정: 품의 초과와 식대 한도', () => {
+  const over = RV.finalize(ans({ approved_amount: 25000 }), ctx({ refs: [{ text: '품의금액 25,000' }] }));
+  assert.equal(over.verdict, 'warning'); assert.match(over.summary, /5,000원 많이/);
+  const meal = people => RV.finalize(ans({ meals: [{ meal: '중식', amount: 30000, people }] }), ctx()).verdict;
+  assert.deepEqual([meal(1), meal(2)], ['critical', 'pass']);
+  assert.equal(RV.finalize(ans({ meals: [{ meal: '중식', amount: 30000, people: 1 }] }), ctx({ rates: { lunch: '' } })).verdict, 'pass', '한도가 비면 안 봄');
+});
+
+test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글 이름', () => {
+  assert.equal(RV.mask('카드 1234-5678-9012-3456 / 900101-1234567'), '카드 1234-****-****-3456 / 900101-*******');
+  assert.deepEqual([RV.hasNumber('합계 1,230,000원', 1230000), RV.hasNumber('합계 1,230,000원', 230000), RV.hasNumber('11,230,000', 1230000), RV.hasNumber('합계 0원', 0), RV.hasNumber('합계 10원', 0)], [true, false, false, true, false]);
+  assert.match(RV.commentText({ empName: '김회계', deptName: '회계팀', createDate: '2026-12-10 10:00:00', contents: '|>@empseq="1",name="홍길동"@<| 영수증 주세요' }), /김회계: @홍길동 영수증 주세요/);
+});
+
+test('결재 검토 묶음: 요청 횟수, 한도, 못 여는 첨부, 다른 문서의 첨부 번호', async () => {
+  const real = AI.completeWithFiles, calls = [];
+  const item = (id, n = 1) => ({ doc: { docId: id, docNo: id }, text: '금회집행액 1,000', refs: [], comments: [], unread: [], files: Array.from({ length: n }, (_, i) => ({ name: `${id}-${i}.png`, where: '결의서', mime: 'image/png', data: id })) });
+  const answer = (p, fileOf = no => no) => JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => ({ doc: i + 1, amount: 1000, checks: [{ title: '확인', level: 'pass' }], evidence: [...s.matchAll(/<첨부 번호="(\d+)"/g)].map(m => ({ file: fileOf(Number(m[1])), amount: 1000, count: true, level: 'pass' })) })) });
+  const run = async (items, fake) => { calls.length = 0; AI.completeWithFiles = async (_a, p, f) => { calls.push(f.length); return fake(p, f); }; return RV.reviewBatch({}, items, { rules: '', rates: {} }); };
+  try {
+    assert.deepEqual((await run(['a', 'b', 'c'].map(x => item(x)), p => answer(p))).map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['b', 'pass'], ['c', 'pass']]);
+    assert.deepEqual(calls, [3], '세 문서와 첨부를 요청 하나로');
+    const over = await run(['a', 'b', 'c'].map(x => item(x)), () => { throw new Error('AI 호출 실패 (429): quota'); });
+    assert.ok(over.every(r => /429/.test(r.error.message))); assert.equal(calls.length, 1, '한도를 넘으면 다시 묻지 않음');
+    const bad = await run(['a', 'x'].map(x => item(x)), (p, f) => { if (f.some(y => y.data === 'x')) throw new Error('AI 호출 실패 (400): no pages'); return answer(p); });
+    assert.deepEqual(bad.map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['x', 'warning']], '못 여는 첨부는 그 문서에만 영향');
+    assert.match(bad[1].review.summary, /x-0\.png: AI 가 첨부를 열지 못했어요/);
+    const mixed = await run(['a', 'b'].map(x => item(x)), p => answer(p, () => 1));
+    assert.deepEqual(mixed.map(r => r.review.verdict), ['pass', 'warning'], '남의 첨부로는 증빙이 맞을 수 없음');
+  } finally { AI.completeWithFiles = real; }
+  const fetched = global.fetch; let sent; global.fetch = async (_u, o) => { sent = JSON.parse(o.body); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }) }; };
+  try { await AI.completeWithFiles({ provider: 'gemini', key: 'k' }, 'Q', [{ mime: 'image/png', data: 'x', label: '첨부 1' }, { mime: 'image/png', data: 'y' }]); } finally { global.fetch = fetched; }
+  assert.deepEqual(sent.contents[0].parts.map(p => p.text || p.inline_data.data), ['첨부 1', 'x', 'y', 'Q'], '첨부 번호를 파일 바로 앞에');
+  assert.equal(RV.fitsBatch([], { ...item('a'), files: [{ data: 'x'.repeat(29e6) }] }), false);
+  assert.equal(RV.fitsBatch(Array(9).fill(item('a')), item('b')), true); assert.equal(RV.fitsBatch(Array(10).fill(item('a')), item('b')), false);
+});
+
+test('교통비 최근 조회값: 높이 제한이 잘못 걸린 채 조회한 2~5종 값은 안 쓴다', () => {
+  const { cachedFare } = require('../src/engine/runner');
+  const get = (fare, carType) => cachedFare({ getFare: () => fare }, { carType, carFuel: 'gasoline' }, 'car', 'a', 'b');
+  const old2 = { basis: '2종 휘발유 8km/L', total: 110470 }, old1 = { basis: '1종 휘발유 8km/L', total: 79318 };
+  assert.equal(get(old2, '2'), null);
+  assert.equal(get({ ...old2, noLimit: true }, '2').total, 110470);
+  assert.equal(get(old1, '1'), old1);
 });

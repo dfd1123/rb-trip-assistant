@@ -11,9 +11,12 @@
     "start": "node scripts/brand-dev-electron.js && electron .",
     "postinstall": "node scripts/brand-dev-electron.js",
     "test": "node --test test/rules.test.js test/minify.test.js",
+    "build:ui": "vite build",
     "e2e": "electron test/e2e.js",
     "e2e:settle": "electron test/e2e-settle.js",
     "e2e:purchase": "electron test/e2e-purchase.js",
+    "e2e:review": "vite build && electron test/e2e-review.js",
+    "e2e:ui": "vite build && electron test/ui/run.js",
     "bundle": "node scripts/bundle.js",
     "predist": "node scripts/write-builtin-key.js && node scripts/bundle.js",
     "dist": "electron-builder",
@@ -28,9 +31,16 @@
     "js-yaml": "^4.1.0"
   },
   "devDependencies": {
+    "@tanstack/react-query": "^5.108.8",
+    "@vitejs/plugin-react": "^6.3.1",
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-hook-form": "^7.93.0",
+    "react-router": "^8.5.5",
+    "vite": "^8.4.4"
   },
   "build": {
     "appId": "com.rainbowrobotics.tripassistant",

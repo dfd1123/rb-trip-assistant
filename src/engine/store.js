@@ -65,6 +65,12 @@ class Store {
     return c;
   }
 
+  // 결재 검토 결과 { docId: { verdict, checks, …, memo, status } }. 본문·첨부 원본은 넣지 않음
+  get reviewsPath() { return path.join(this.dir, 'reviews.json'); }
+  reviews() { try { return JSON.parse(fs.readFileSync(this.reviewsPath, 'utf8')) || {}; } catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return {}; throw e; } }   // 잠긴 파일을 빈 것으로 보고 덮어쓰지 않게
+  saveReview(docId, patch) { const all = this.reviews(); all[docId] = { ...all[docId], ...patch }; writeJson(this.reviewsPath, all); return all[docId]; }
+  clearReviews() { fs.rmSync(this.reviewsPath, { force: true }); }
+
   newId(start, reason) {
     const slug = String(reason).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 30);
     const base = `${start.replace(/-/g, '')}-${slug}`;

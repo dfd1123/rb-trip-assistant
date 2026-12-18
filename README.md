@@ -68,8 +68,12 @@ yarn install
 yarn start                 # 앱 실행 (또는 dev.command 더블클릭)
 yarn test                  # 규칙 단위 테스트 (조사, 제목, 금액, 검증, AI 답변 파싱)
 yarn e2e                   # 가짜 아마란스로 신청서·보고서 전체 흐름 (Linux CI: xvfb-run -a ... --no-sandbox)
-yarn electron-builder --mac|--win|--linux --publish never
+yarn e2e:review            # 결재 검토 탭 (가짜 아마란스 + 가짜 AI)
+yarn e2e:ui                # 화면 시험: 글·칸 값·보낸 요청을 test/ui/golden 과 비교 (화면을 일부러 바꿨으면 --write 로 다시 기록)
+yarn dist:mac|dist:win|dist:linux   # app/ 으로 번들한 뒤 설치 파일 만들기
 ```
+
+화면 코드를 저장하면 다시 만들어 창을 새로고침합니다 (`scripts/ui-watch.mjs`, Node 22 이상 필요). 개발할 때도 배포본처럼 만든 파일을 엽니다. 개발 서버(http)로 열면 이 PC 의 증빙 이미지(file:)를 보여 줄 수 없기 때문입니다.
 
 ### 배포와 자동 업데이트
 1. `package.json` 의 `version` 을 올리고 커밋
@@ -85,7 +89,9 @@ yarn electron-builder --mac|--win|--linux --publish never
 ### 구조
 ```
 src/main.js              창 관리, 화면 API, 작업(사람 확인 포함) 관리
-src/renderer/            화면 (index.html, app.js)
+src/ui/                  화면 (React). app/ 틀·로그인·작업창, features/ 탭별 화면, components/ 같이 쓰는 부품, lib/ 요청·주소·폼·작업
+src/reviewView.js        결재 검토 탭에 얹는 그룹웨어 문서 창
+src/engine/review.js     결재 검토 기준과 판정
 src/engine/rules.js      회사 규칙: 제목/조사, 예산과목 코드, 교통비 계산, 입력 검증, AI 프롬프트
 src/engine/quick.js      한 줄 메모 해석(날짜·시각·장소·교통편·동행자), 숙박·식대 규정 계산, 템플릿 문장
 src/engine/ai.js         개인 API 키로 문장 작성 (Claude/OpenAI/Gemini)
@@ -93,6 +99,7 @@ src/engine/gw.js         아마란스 조작: 품의서입력(복수) 그리드 
 src/engine/editorFill.js 작성 팝업 본문(dzEditor iframe) 채우기 — 라벨 셀 기준, 체크박스는 뒤 글자 기준
 src/engine/naver.js      네이버 지도 교통비 조회
 src/engine/driver.js     Electron 창 조작 (실제 마우스/키 입력 이벤트, insertText)
+test/ui/                 화면 시험 (scenarios 조작, golden 기록)
 test/mock-gw/            실제 화면 구조를 재현한 가짜 아마란스 (RealGrid2 클래스, 코드도움, 결재상신, 팝업)
 ```
 

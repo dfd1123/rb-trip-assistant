@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld('api', {
   onDevStale: fn => ipcRenderer.on('dev-stale', () => fn()),
   /** 지출 품의 매달 알림을 눌렀을 때: 그 알림(id)의 품의를 다시 쓰기 */
   onPuiRemind: fn => ipcRenderer.on('pui-remind', (_e, id) => fn(id)),
+  /** 내장한 결재 문서를 처리했을 수 있음 → 미결 목록 다시 읽기 */
+  onReviewChanged: fn => ipcRenderer.on('review-changed', (_e, closed) => fn(closed)),
+  onReviewProgress: fn => ipcRenderer.on('review-progress', (_e, d) => fn(d)),
   /** route: '/api/...', body: object → data (실패 시 throw) */
   call: async (route, body) => {
     const r = await ipcRenderer.invoke('api', route, body);

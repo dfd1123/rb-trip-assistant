@@ -45,7 +45,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm
       - name: 빌드 (태그면 Release 에 업로드)
         shell: bash
-        run: node scripts/write-builtin-key.js && yarn electron-builder ${{ matrix.args }} --publish never
+        run: node scripts/write-builtin-key.js && node scripts/bundle.js && yarn electron-builder ${{ matrix.args }} --publish never
         env:
           GH_TOKEN: ${{ github.token }}
           # macOS 서명·공증: repo Secrets 에 아래가 있으면 서명+공증, 없으면 서명 없이 빌드

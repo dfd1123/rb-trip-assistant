@@ -800,7 +800,15 @@ function parseVisitor(data, { today = new Date() } = {}) {
   return v;
 }
 
-module.exports = {
+/** 결재 검토 탭을 볼 수 있는지: 그룹웨어 소속 부서가 회계팀. 개발 실행(yarn dev)에선 모두.
+ *  예산 부서·품의부서로 보면 안 됨 — 예산 부서는 설정에서 바꿀 수 있고, 품의부서는 팀이 아니라 사업부 */
+const REVIEW_DEPT = '회계팀';
+const canReview = (dept, dev = false) => Boolean(dev) || String(dept || '').replace(/\s/g, '') === REVIEW_DEPT;
+
+/** AI 검토 대상 양식: 지출결의서류와 계정대체 */
+const isReviewForm = form => /결의서|계정\s*대체/.test(String(form || ''));
+
+module.exports = { canReview, isReviewForm,
   claimable,
   VISITOR_FORM, VISITOR_RECIPIENTS, VISITOR_AREAS, VISITOR_SHOOTS, VISITOR_LINES, visitorTitle, visitorUrgent, parseVisitor,
   NO_VAT, RECEIPT_KINDS, NO_VAT_KINDS, placeTokens, AMBIGUOUS_PLACES,

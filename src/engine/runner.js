@@ -23,6 +23,7 @@ function planApply(data, cfg) {
 /** 최근 조회값(30일): 자차는 지금 설정한 내 차 기준(차종·연료)으로 조회한 것만 — [자동 작성]도 같은 기준 */
 const cachedFare = (store, cfg, mode, from, to, place = null) => { const c = store.getFare(mode, from, to);
   if (c && place && Number(place.lng) && c.place && Number(c.place.lng) && (Math.abs(c.place.lng - place.lng) > 1e-4 || Math.abs(c.place.lat - place.lat) > 1e-4)) return null;   // 같은 이름 다른 곳 ('사천' = 공항/KAI)
+  if (c && mode === 'car' && /^[2-5]종/.test(c.basis) && !c.noLimit) return null;   // 높이 제한 8m 로 잘못 조회된 예전 값 (돌아가는 길) → 다시 조회
   return c && (mode !== 'car' || c.basis === carBasis({ type: cfg.carType, fuel: cfg.carFuel })) ? c : null; };
 async function runFare(env, { mode, to, from, place = null, fuelOnly = false }) {
   const { cfg, store, ui, log } = env;
@@ -563,4 +564,47 @@ async function runDeleteTrip(env, id) {
   return { rows };
 }
 
-module.exports = { cachedFare, settleLines, listRange, runRefundCheck, runProfile, runLoadReport, planApply, runFare, runApply, runPurchase, runVisitor, runVisitorList, runPurchaseList, reportDraft, runReport, runSettle, runSettleApprovals, runPui, runPuiDraft, runBudgetItems, runLogin, runListBudget, runDeleteBudget, runDeleteTrip };
+/** 결재 검토: 회계팀인지 확인하고 미결문서 목록을 API 로 읽는다. 회계팀이 아니면 목록은 안 읽음 */
+async function runReviewList(env) {
+  const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
+  const dept = await gw.apiMyDept();
+  if (!R.canReview(dept, env.dev)) return { allowed: false, rows: [] };
+  const diag = env.dev ? { at: new Date().toISOString(), dept } : null;
+  try {
+    const rows = await gw.apiPendingDocs({ diag });
+    env.log(`미결문서 ${rows.length}건`);
+    return { allowed: true, rows: rows.map(r => ({ ...r, review: R.isReviewForm(r.form) })) };
+  } catch (e) { if (diag) diag.error = e.message; throw e; }
+  finally { if (diag && env.debugDir) try { const fs = require('fs'); fs.mkdirSync(env.debugDir, { recursive: true }); fs.writeFileSync(require('path').join(env.debugDir, 'review-list.json'), JSON.stringify(diag, null, 1)); } catch (e) { /* 진단 */ } }
+}
+
+/** 문서 자료를 모아 되도록 요청 하나로 AI 검토. 한 문서가 실패해도 나머지는 계속 */
+async function runReviewDocs(env, { docs, ai, rules, rates, onDoc }) {
+  const { readDoc, reviewBatch, fitsBatch } = require('./review');
+  const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
+  if (!R.canReview(await gw.apiMyDept(), env.dev)) throw new Error('회계팀만 쓸 수 있어요.');
+  let failed = 0, timer, batch = [], quota = null; const open = new Set();
+  // 사람이 다른 작업을 시키면 AI 답을 기다리지 않고 바로 비켜 줌 (읽던 문서는 다음에 다시)
+  const stopped = new Promise((_, no) => { timer = setInterval(() => { if (env.ui.cancelled) no(Object.assign(new Error('취소했어요.'), { cancelled: true })); }, 300); }); stopped.catch(() => {});
+  const end = (docId, r) => { open.delete(docId); if (r.error) failed++; onDoc(r.error ? { docId, state: 'error', error: r.error.message } : { docId, state: 'done', review: r.review }); };
+  const flush = async () => {
+    const items = batch; batch = []; if (!items.length) return;
+    for (const r of await Promise.race([reviewBatch(ai, items, { rules, rates, log: env.log }), stopped])) { end(r.doc.docId, r); if (r.error && /\(429\)/.test(r.error.message)) quota = r.error; }
+  };
+  try {
+    for (const [i, d] of docs.entries()) {
+      if (quota) { end(d.docId, { error: quota }); continue; }   // 한도를 다 썼으면 남은 문서는 묻지 않음
+      env.log(`${i + 1}/${docs.length} 문서 읽는 중`);
+      open.add(d.docId); onDoc({ docId: d.docId, state: 'run' });
+      let item; try { item = await Promise.race([readDoc(gw, ai, d), stopped]); }
+      catch (e) { if (e.cancelled || /로그인 세션 없음/.test(e.message)) throw e; end(d.docId, { error: e }); continue; }
+      if (!fitsBatch(batch, item)) await flush();
+      if (quota) end(d.docId, { error: quota }); else batch.push(item);
+    }
+    await flush();
+  } catch (e) { for (const docId of open) onDoc({ docId, state: 'stop' }); throw e; }
+  finally { clearInterval(timer); }
+  return { total: docs.length, failed };
+}
+
+module.exports = { runReviewDocs, runReviewList, cachedFare, settleLines, listRange, runRefundCheck, runProfile, runLoadReport, planApply, runFare, runApply, runPurchase, runVisitor, runVisitorList, runPurchaseList, reportDraft, runReport, runSettle, runSettleApprovals, runPui, runPuiDraft, runBudgetItems, runLogin, runListBudget, runDeleteBudget, runDeleteTrip };
