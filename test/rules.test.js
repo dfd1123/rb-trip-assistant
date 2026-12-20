@@ -1389,6 +1389,12 @@ test('결재 검토: 검토 기준·식대 한도가 바뀌면 예전 판정을 
   assert.deepEqual(s.saveReview('1', { basis: 'b', error: 'x' }), { basis: 'b', error: 'x' });
 });
 
+test('결재 검토: 검토 기준에서 바뀐 줄만 슬랙 글로', () => {
+  assert.equal(RV.rulesDiff('[공통]\n- 가\n- 나', '[공통]\n- 가\n- 다'), '− - 나\n+ - 다');
+  assert.equal(RV.rulesDiff('가', '가\n<!channel> ```'), "+ &lt;!channel&gt; '''", '멘션·코드블록으로 새지 않음');
+  assert.match(RV.rulesDiff('가\n나', '나\n가'), /순서/);
+});
+
 test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글 이름', () => {
   assert.equal(RV.mask('카드 1234-5678-9012-3456 / 900101-1234567'), '카드 1234-****-****-3456 / 900101-*******');
   assert.deepEqual([RV.hasNumber('합계 1,230,000원', 1230000), RV.hasNumber('합계 1,230,000원', 230000), RV.hasNumber('11,230,000', 1230000), RV.hasNumber('합계 0원', 0), RV.hasNumber('합계 10원', 0)], [true, false, false, true, false]);

@@ -373,6 +373,22 @@ async function reportDone(j) {
 const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
 const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
 const reviewBasis = cfg => require('./engine/review').basisOf(reviewRules(cfg), cfg.rates);
+/** 기준 저장. 처음 기준과 같으면 비워 둠: 글로 저장하면 앱이 기본 기준을 고쳐도 옛 기준에 묶임 */
+function saveReviewRules(cfg, text) {
+  const { DEFAULT_RULES } = require('./engine/review'), next = text.replace(/\r\n/g, '\n').trim().slice(0, 20000), before = reviewRules(cfg);
+  const after = reviewRules(store.saveConfig({ reviewRules: next === DEFAULT_RULES ? '' : next }));
+  if (after !== before) reportRules(before, after, after === DEFAULT_RULES);
+  return after;
+}
+/** 바뀐 검토 기준을 개발자 슬랙으로. 못 보내도 저장은 그대로 */
+async function reportRules(before, after, reset) {
+  try {
+    const { token, channel } = slackKeys(), cfg = store.config();
+    const text = `📝 결재 검토 기준 변경${reset ? ' (처음 기준으로 되돌림)' : ''}\n${cfg.name || '(이름 없음)'} · ${cfg.budgetDept || '-'} · 계정 ${cfg.lastLoginId || cfg.gwId || '-'} · v${app.getVersion()}\n`
+      + '```' + require('./engine/review').rulesDiff(before, after).slice(0, 3000) + '```';
+    await require('./engine/errreport').sendReport({ token, channel, fetch: net.fetch, text, files: [{ name: '검토기준-이전.txt', data: before }, { name: '검토기준-지금.txt', data: after }] });
+  } catch (e) { console.log('[report] 검토 기준 변경 보내기 실패:', e.message); }
+}
 async function loadReviewRows(env) {
   const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close();
   const n = R.pendingNotice(seenDocs, r); seenDocs = r.allowed ? new Set(r.rows.map(d => d.docId)) : null;
@@ -875,7 +891,7 @@ async function route(p, body = {}) {
     case '/api/job/review-run': return startReview(body);
     case '/api/review/data': { needReview(); const ai = aiSettings(cfg); const basis = reviewBasis(cfg);
       return { reviews: Object.fromEntries(Object.entries(store.reviews()).filter(([, r]) => r.basis === basis)), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
-    case '/api/review/rules': needReview(); return { rules: reviewRules(store.saveConfig({ reviewRules: String(body.rules || '').trim().slice(0, 20000) })) };   // 비우면 기본 기준
+    case '/api/review/rules': needReview(); return { rules: saveReviewRules(cfg, String(body.rules || '')) };   // 비우면 기본 기준
     case '/api/review/comments': return { list: await reviewComments(body.docId, true) };
     case '/api/review/comment': return postReviewComment(String(body.docId), body.parts);
     case '/api/review/people': return { list: await reviewPeople(String(body.docId), String(body.q || '').trim()) };

@@ -69,7 +69,7 @@ function RulesDialog({ close }) {
   const { register, handleSubmit } = useForm({ defaultValues: { rules: getData().rules } });
   return <Modal id="rvRulesModal" title="검토 기준" width={720} xId="rvRX" onX={() => close()} footStyle={{ justifyContent: 'flex-end' }}
     foot={<Btn primary id="rvRSave" onClick={handleSubmit(v => saveRules(v.rules).then(() => close(), e => alertErr(e.message)))}>기준 저장</Btn>}>
-    <p className="sub" style={{ margin: '0 0 10px' }}>AI 가 이 기준으로 결의서를 봐요. 식대 한도와 증빙 합계는 앱이 따로 계산해요. 비우고 저장하면 처음 기준으로 돌아가요. 기준을 바꾸면 미결 결의서를 모두 새로 검토해요.</p><textarea id="rvRText" aria-label="검토 기준" {...register('rules')} /></Modal>;
+    <p className="sub" style={{ margin: '0 0 10px' }}>AI 가 이 기준으로 결의서를 봐요. 식대 한도와 증빙 합계는 앱이 따로 계산해요. 비우고 저장하면 처음 기준으로 돌아가요. 기준을 바꾸면 미결 결의서를 모두 새로 검토하고, 바꾼 사람과 내용을 개발자에게 슬랙으로 알려요.</p><textarea id="rvRText" aria-label="검토 기준" {...register('rules')} /></Modal>;
 }
 
 export default function Review() {
