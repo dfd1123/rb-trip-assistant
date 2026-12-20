@@ -96,9 +96,9 @@ class Amaranth {
   }
 
   // ---------- 로그인 ----------
-  /** 로그인 화면인지: URL 에 login 이 있거나, 보이는 비밀번호 칸이 있으면 */
+  /** 로그인 화면인지: URL 에 login 이 있거나, 보이는 비밀번호 칸이나 자동 로그아웃 창이 있으면 */
   isLoginPage() {
-    return this.page.eval(() => /login/i.test(location.href) || Array.from(document.querySelectorAll('input[type=password]')).some(vis)).catch(() => true);
+    return this.page.eval(() => onLogin()).catch(() => true);
   }
 
   /** 그룹웨어를 열어 로그인 화면인지 확인 (창은 보이지 않아도 됨) */
@@ -106,7 +106,18 @@ class Amaranth {
     const p = this.page;
     if (!p.url().startsWith(this.baseUrl)) await p.goto(this.baseUrl);
     await sleep(2500);
+    // 캐시가 빈 첫 화면은 로그인 화면으로 넘어가기까지 6초쯤 'Loading' 만 보인다 → 로그인 화면이거나 세션이 있을 때까지 기다림 (2026-12-20)
+    await p.waitFor(() => onLogin() || (/(^|; )oAuthToken=./.test(document.cookie) && norm(document.body.innerText) !== 'Loading'), [], { timeout: 30000 });
     return this.isLoginPage();
+  }
+
+  /** 막 연 화면(path)이 ready 가 될 때까지. 세션이 끊겨 있으면 로그인 화면이 늦게 뜨므로, 기다리는 동안 계속 보고 로그인한 뒤 다시 연다 */
+  async waitScreen(path, ready, { args = [], timeout = 30000, message } = {}) {
+    const p = this.page, look = `(...a) => onLogin() ? 'login' : !!(${ready})(...a)`;
+    const got = await p.waitFor(look, args, { timeout, message });
+    if (got !== 'login') return got;
+    await this.ensureLogin(); await p.goto(this.baseUrl + path); await sleep(1500);
+    return p.waitFor(`(...a) => !onLogin() && !!(${ready})(...a)`, args, { timeout, message });
   }
 
   /** 아이디·비밀번호 자동 입력. 아이디 → (다음) → 비밀번호 두 단계 화면도 처리. 성공하면 true */
@@ -117,6 +128,13 @@ class Amaranth {
     const sameOrigin = () => { try { return new URL(p.url()).origin === new URL(this.baseUrl).origin; } catch (e) { return false; } };
     if (!sameOrigin()) { this.log(`(그룹웨어 주소가 아니라 자동 로그인을 안 해요: ${p.url().slice(0, 60)})`); return false; }
     this.log('저장된 계정으로 그룹웨어에 로그인합니다.');
+    const fixedId = () => p.eval(() => { const i = all('input[type=text]', logoutBox() || document).find(e => vis(e) && (e.disabled || e.readOnly) && e.value && !/회사|comp/i.test(e.id + e.placeholder)); return i ? i.value : ''; });
+    const clickNext = async () => { const next = await p.eval(() => { const b = all('button, [role=button], input[type=submit], a, span, div', logoutBox() || document).filter(e => vis(e) && /^(다음|NEXT|Next|확인|로그인|LOGIN|Login)$/.test(norm(e.textContent || e.value))).pop(); return b ? center(b) : null; }); if (next) await p.click(next); else await p.key('Enter'); };
+    if (await p.eval(() => !!logoutBox() && !loginPw())) {
+      this.log('오래 쓰지 않아 자동 로그아웃된 화면이에요.');
+      await p.waitFor(() => !!logoutBox() && all('input', logoutBox()).some(e => vis(e) && e.value), [], { timeout: 5000 });
+      if ((await fixedId()) === id) await clickNext(); else { await p.goto(this.baseUrl); await sleep(2500); }   // 다른 계정이면 처음부터
+    }
     await p.waitFor(() => !!(loginId() || loginPw()), [], { timeout: 8000 });   // 느린 PC 는 로그인 칸이 늦게 그려져 '아이디칸 없음' 으로 실패했음 (2026-11-02 기록)
     const has = what => p.eval(w => !!(w === 'pw' ? loginPw() : loginId()), what);
     // 칸 비우고 넣기 → 정확히 그 값인지 확인 (남아 있던 글자에 붙어 'fdfd1123' 처럼 되는 것 방지). 안 맞으면 Backspace 로 지우고 다시
@@ -135,7 +153,6 @@ class Amaranth {
     };
     try {
       // 2단계(비밀번호) 화면에 다른 아이디가 고정돼 보이면(예: 처음에 잘못 친 아이디) [다른계정으로 로그인]으로 1단계로 돌아간다
-      const fixedId = () => p.eval(() => { const i = all('input[type=text]').find(e => vis(e) && (e.disabled || e.readOnly) && e.value && !/회사|comp/i.test(e.id + e.placeholder)); return i ? i.value : ''; });   // 2단계 화면에 고정된 아이디
       const state = async () => `아이디칸 ${(await has('id')) ? '편집 가능' : '없음'}, 고정 아이디 '${await fixedId()}', 비밀번호칸 ${(await has('pw')) ? '있음' : '없음'}`;
       this.log(`로그인 화면: ${await state()}`);
       if (await has('pw') && !(await has('id')) && (await fixedId()) !== id) {   // 2단계에 다른 아이디가 고정돼 있음 (예: 처음에 잘못 친 아이디)
@@ -154,8 +171,7 @@ class Amaranth {
       }
       if (!(await has('pw')) && (await has('id'))) {             // 1단계: 아이디만 있는 화면 → 다음
         await fill('id', id);
-        const next = await p.eval(() => { const b = all('button, [role=button], input[type=submit], a, span, div').filter(e => vis(e) && /^(다음|NEXT|Next|확인|로그인|LOGIN|Login)$/.test(norm(e.textContent || e.value))).pop(); return b ? center(b) : null; });
-        if (next) await p.click(next); else await p.key('Enter');
+        await clickNext();
         await p.waitFor(() => !!loginPw(), [], { timeout: 8000 });
         this.log(`아이디 입력 후: ${await state()}`);
       }
@@ -392,8 +408,7 @@ class Amaranth {
     this.log('품의서입력(복수) 화면을 엽니다.');
     await p.goto(this.baseUrl + BUDGET_PATH);
     await sleep(800);
-    if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + BUDGET_PATH); }   // 세션 만료
-    await p.waitFor(() => !!grid('품의구분'), [], { timeout: 30000, message: '품의서입력 화면이 열리지 않았습니다.' });
+    await this.waitScreen(BUDGET_PATH, () => !!grid('품의구분'), { message: '품의서입력 화면이 열리지 않았습니다.' });
     // 목록은 화면이 뜬 뒤 따로 불러오고, 다 불러와야 맨 아래 빈 행(새 입력 줄)이 생긴다. 느린 PC·품의가 많은 사람은 몇 초 걸림
     const blankReady = async () => { const n = await this.rowCount('품의구분'); return n > 0 && !(await this.rowVals('품의구분', n - 1))['순번']; };
     const waitBlank = async ms => { const end = Date.now() + ms; while (Date.now() < end) { if (await blankReady()) return true; await sleep(500); } return false; };
@@ -576,8 +591,7 @@ class Amaranth {
     if (p.url() === this.baseUrl + BUDGET_PATH) { p.wc.reload(); await sleep(100); await loaded(p.wc); }
     else await p.goto(this.baseUrl + BUDGET_PATH);
     await sleep(1500);
-    if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + BUDGET_PATH); }
-    await p.waitFor(() => !!grid('품의구분'), [], { timeout: 30000, message: '품의서입력 화면이 열리지 않았습니다.' });
+    await this.waitScreen(BUDGET_PATH, () => !!grid('품의구분'), { message: '품의서입력 화면이 열리지 않았습니다.' });
     await sleep(1500);
   }
 
@@ -825,8 +839,7 @@ class Amaranth {
     try {
       await p.goto(this.baseUrl + APPROVE_PATH);
       await sleep(2000);
-      if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + APPROVE_PATH); }
-      await p.waitFor(() => all('.rg-root, [data-orbit-component=OBTDataGrid]').some(vis), [], { timeout: 30000, message: '품의서승인 화면이 열리지 않았어요' });
+      await this.waitScreen(APPROVE_PATH, () => all('.rg-root, [data-orbit-component=OBTDataGrid]').some(vis), { message: '품의서승인 화면이 열리지 않았어요' });
       await sleep(2500);
       // 화면 기본 조회 조건이 오늘 하루면 목록이 빌 수 있다 → 그대로 기록 (조건 칸 구조도 page.html 에 남음)
       const list = await p.eval(() => {
@@ -1223,8 +1236,7 @@ class Amaranth {
     if (p.url() === this.baseUrl + APPROVE_PATH) { p.wc.reload(); await sleep(100); await loaded(p.wc); }   // 같은 주소면 해시만 바뀌어 새로 안 열림
     else await p.goto(this.baseUrl + APPROVE_PATH);
     await sleep(2000);
-    if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + APPROVE_PATH); }
-    await p.waitFor(() => !!grid('품의구분'), [], { timeout: 30000, message: '품의서승인(복수) 화면이 열리지 않았어요.' });
+    await this.waitScreen(APPROVE_PATH, () => !!grid('품의구분'), { message: '품의서승인(복수) 화면이 열리지 않았어요.' });
     await sleep(1500);
     const find = () => p.eval((y, d, q) => { const g = grid('품의구분'); return rows(g).findIndex((_, i) => { const v = rowVals(g, i) || {}; return v['품의연월'] === y && String(Number(v['품의일'])) === String(Number(d)) && v['순번'] === String(q); }); }, ym, day, seq);
     let ri = await find();
@@ -1841,8 +1853,7 @@ class Amaranth {
     if (!m) throw new Error(`결의번호 형식을 모르겠어요: ${resNo}`);
     const ym = `${m[1]}-${m[2]}`, day = String(Number(m[3])), seq = m[4];
     await p.goto(this.baseUrl + RESOLUTION_PATH); await sleep(2000);
-    if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + RESOLUTION_PATH); }
-    await p.waitFor(() => !!grid('결의구분'), [], { timeout: 30000, message: '결의서입력 화면이 열리지 않았어요.' });
+    await this.waitScreen(RESOLUTION_PATH, () => !!grid('결의구분'), { message: '결의서입력 화면이 열리지 않았어요.' });
     await sleep(1500);
     // 결의서입력은 결의일 하루치(기본 오늘)만 보여 준다 → 그 결의 날짜로 바꿔 조회 (11일 결의를 다음 날 다시 돌리면 목록에 없어 멈췄음 — 2026-11-20 정효빈)
     if (!(await this.setBudgetDate(ym, day, '결의일'))) this.log('(결의일 칸을 못 찾아 날짜는 그대로 둬요)');
@@ -1944,13 +1955,12 @@ class Amaranth {
     this.log(`결재작성: ${formName}`);
     await this.closeOldPopups();
     await p.goto(this.baseUrl + COMPOSE_PATH); await sleep(2500);
-    if (await this.isLoginPage()) { await this.ensureLogin(); await p.goto(this.baseUrl + COMPOSE_PATH); await sleep(2500); }
     // 양식 목록 줄: <dt><p class="ellipsis">전산기기 <em>구매의뢰서</em></p></dt> — 검색어가 <em> 으로 쪼개지고 비슷한 이름(전산기기 구매의뢰서)이 같이 뜬다
     // → 줄(p·dt) 전체 글자가 양식 이름과 '정확히' 같은 것만
     const FIND = f => { const hit = all('dt p, dt, li p, li').filter(e => vis(e) && norm(e.textContent) === norm(f)); return hit[0] || null; };
     const popupPromise = new Promise(resolve => this.win.webContents.once('did-create-window', w => resolve(w)));
     try {
-      if (!(await p.waitFor(FIND, [formName], { timeout: 6000 }))) {
+      if (!(await this.waitScreen(COMPOSE_PATH, FIND, { args: [formName], timeout: 6000 }))) {
         // 목록에 안 보이면 검색칸에 이름을 넣고 찾는다
         await p.clickWhere(() => all('input[type=text], input:not([type])').filter(i => vis(i) && /검색|양식/.test((i.placeholder || '') + (i.title || '')) ).pop() || all('input[type=text], input:not([type])').filter(vis)[0]);
         await p.selectAll(); await p.type(formName); await p.key('Enter'); await sleep(1500);

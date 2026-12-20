@@ -35,6 +35,8 @@ app.setName('와니의 결재 도우미');   // 개발 모드에서도 메뉴·�
 if (process.platform === 'win32') app.setAppUserModelId('com.rainbowrobotics.tripassistant');   // 설치 바로가기와 같은 ID 여야 윈도우가 알림을 띄움 (package.json build.appId)
 let mainWin = null, gwWin = null, store = null, reviewView = null;
 let reviewRows = [];         // 마지막으로 읽은 미결 목록 (검토할 문서 정보는 화면이 아니라 여기서)
+let seenDocs = null;         // 이미 본 미결 문서번호. 여기 없는 문서가 오면 알림
+let reviewing = null;        // 도는 AI 검토 {left: 남은 문서번호, total}
 let reviewAllowed = false;   // 회계팀 확인 결과. 파일에 저장하지 않고 로그인마다 다시 확인
 
 // 데이터 폴더는 앱 이름과 무관하게 고정 (이름을 바꿔도 설정·로그인 유지). 예전 이름 폴더가 있으면 옮겨온다.
@@ -207,13 +209,14 @@ function watchPwPrompt(win) {
 
 // 네이버 지도 창도 숨긴 채 돌리고, 자동 검색이 안 될 때 작업창 [네이버 지도 열기]로만 띄운다
 let naverWin = null;
-function makeNaverWindow() {
-  naverWin = new BrowserWindow({
+function makeNaverWindow({ quiet = false } = {}) {   // quiet: 소요시간만 보는 창 — [네이버 지도 열기]가 이 창을 띄우지 않게
+  const w = new BrowserWindow({
     show: false, width: 1300, height: 900, icon: ICON, title: '네이버 지도 — 교통비 조회', autoHideMenuBar: true,
     webPreferences: { partition: 'persist:naver', contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
-  park(naverWin);
-  return naverWin;
+  park(w);
+  if (!quiet) naverWin = w;
+  return w;
 }
 function showNaver() { if (naverWin && !naverWin.isDestroyed()) { unpark(naverWin); naverWin.focus(); return true; } return false; }
 
@@ -370,7 +373,23 @@ async function reportDone(j) {
 const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
 const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
 async function loadReviewRows(env) {
-  const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close(); return r;
+  const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close();
+  const n = R.pendingNotice(seenDocs, r); seenDocs = r.allowed ? new Set(r.rows.map(d => d.docId)) : null;
+  if (n && !(mainWin && !mainWin.isDestroyed() && mainWin.isFocused() && reviewView.isVisible())) remindNotify(n.title, n.body, () => openFrom('review-open', n.docId), '지금 보기');
+  return r;
+}
+const reviewEnv = () => ({ gwWindow: () => gwWindow(false), cfg: store.config(), ui: {}, log: devLog, debugDir: null, creds: gwCreds, dev: !app.isPackaged });
+let alertTimer = null;
+/** 그룹웨어에 알림이 오면 미결 목록을 읽어 새 결재인지 봄. 작업이 그룹웨어 창을 쓰는 동안은 기다림 */
+function onGwAlert() {
+  if (!reviewAllowed) return;
+  clearTimeout(alertTimer);
+  alertTimer = setTimeout(async () => {
+    if (jobBusy() && job.kind !== 'review-run') return onGwAlert();
+    const before = reviewRows.map(d => d.docId).join();
+    try { await loadReviewRows(reviewEnv()); } catch (e) { return devLog(`새 결재 확인 실패: ${e.message}`); }
+    if (before !== reviewRows.map(d => d.docId).join() && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-changed', false);
+  }, 2000);
 }
 async function reviewComments(docId, rows = false) {
   needReview(); if (!reviewRows.some(r => r.docId === String(docId))) throw new Error('목록에 없는 문서예요.');
@@ -408,11 +427,12 @@ function startReview(body) {
   const ids = new Set((body.ids || []).map(String)), docs = reviewRows.filter(r => r.review && ids.has(r.docId));
   if (!docs.length) throw new Error('검토할 문서가 없어요.');
   const send = d => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-progress', d); };
-  return startJob('review-run', env => runner.runReviewDocs(env, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
+  return startJob('review-run', env => { const now = reviewing = { left: docs.map(d => d.docId), total: docs.length }; return runner.runReviewDocs(env, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
     if (state === 'done') review = store.saveReview(docId, { ...review, error: '', reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label });
     if (state === 'error') review = store.saveReview(docId, { error });
+    if (state !== 'run') now.left = now.left.filter(x => x !== docId);
     send({ docId, state, review });
-  } }), body.title);
+  } }); }, body.title);
 }
 
 // ---------- 영수증 자동 분류 ----------
@@ -478,18 +498,41 @@ async function gwStatus() {
   return { loggedIn: false, saved, failed: Boolean(c), id: store.config().gwId || '' };
 }
 
+/** 뒤에서 도는 작업(목록·내 정보·AI 검토)은 그룹웨어에 만드는 게 없으니 멈추고, 사람이 시킨 작업이면 막는다 */
+async function stopBackground(msg) {
+  if (!jobBusy()) return;
+  const old = job; if (!BACKGROUND_JOBS.has(old.kind) && old.kind !== 'login') throw new Error(msg);
+  old.cancel();
+  if (!await Promise.race([old.done.then(() => true), new Promise(r => setTimeout(() => r(false), 20000))])) throw new Error(msg);
+}
+
+/** 그룹웨어 로그아웃: 로그인 세션·저장된 비밀번호·이 사람 정보(이름·부서)를 지운다. 아이디는 다음 로그인 편하게 남김 */
+async function gwLogout() {
+  await stopBackground('작업이 진행 중이에요. 끝난 뒤 로그아웃해 주세요.');
+  clearTimeout(alertTimer);
+  for (const w of gwPopups) if (!w.isDestroyed()) w.destroy();
+  if (gwWin && !gwWin.isDestroyed()) gwWin.destroy();
+  gwWin = null; gwShown = false;   // 남아 있으면 새 작업 창이 '보는 중'으로 잠기고 팝업이 튀어나옴
+  if (viewWin && !viewWin.isDestroyed()) viewWin.destroy();
+  const ses = session.fromPartition('persist:gw');
+  await ses.clearStorageData(); await ses.clearCache();
+  sessionCreds = null; reviewAllowed = false; reviewRows = []; seenDocs = null; reviewView.close(); store.clearReviews();
+  store.saveConfig({ hasCar: null, ...store.carFor(''), gwPwEnc: '', gwUser: null, name: '', budgetDept: '', budgetDepts: [], profileOf: '' });
+  return { ok: true };
+}
+
 async function gwLogin({ id, pw, save }) {
   id = String(id || '').trim(); pw = String(pw || '');
   if (!id || !pw) throw new Error('아이디와 비밀번호를 입력해 주세요.');
   // 작업이 '로그인을 기다리며 멈춰 있는' 상태(질문 대기)면 막지 않는다: 여기서 로그인하면 그 작업이 로그인을 감지하고 알아서 이어간다
-  if (jobBusy() && job.state !== 'waiting') throw new Error('작업이 진행 중이에요. 끝난 뒤 다시 해 주세요.');
+  if (jobBusy() && job.state !== 'waiting') await stopBackground('작업이 진행 중이에요. 끝난 뒤 다시 해 주세요.');
   const gw = gwFor(false);
-  if (await gw.loginNeeded()) {
-    if (!(await gw.autoLogin(id, pw))) return { loggedIn: false, error: '로그인에 실패했어요. 아이디·비밀번호를 확인하거나 [그룹웨어 창에서 직접 로그인]을 써 주세요.' };
-  }
+  // 남아 있는 로그인(다른 계정일 수도)으로 통과시키지 않는다: 비우고 넣은 계정으로 실제 로그인해 봐야 맞는 비밀번호인지 안다
+  if (!(await gw.loginNeeded())) { await gw.win.webContents.session.clearStorageData(); await gw.page.goto(store.config().baseUrl); await gw.loginNeeded(); }
+  if (!(await gw.autoLogin(id, pw))) return { loggedIn: false, error: '로그인에 실패했어요. 아이디·비밀번호를 확인하거나 [그룹웨어 창에서 직접 로그인]을 써 주세요.' };
   let note = '';
   reviewAllowed = false;   // 다른 계정일 수 있음
-  if (store.config().lastLoginId && store.config().lastLoginId !== id) store.clearReviews();
+  if (store.config().lastLoginId && store.config().lastLoginId !== id) { store.clearReviews(); seenDocs = null; }
   store.saveConfig({ lastLoginId: id });   // 지금 로그인한 계정 (비밀번호 저장 안 해도) — 내 정보가 이 계정 것인지 비교용
   if (save) {
     if (safeStorage.isEncryptionAvailable()) { store.saveConfig({ gwId: id, gwPwEnc: safeStorage.encryptString(pw).toString('base64') }); sessionCreds = null; }
@@ -535,7 +578,7 @@ const publicConfig = c => { const { aiKeyEnc, gwPwEnc, ...rest } = c; const own 
 
 /** 한 줄 메모 → 신청서. AI 가 있으면 문장/추론은 AI, 금액·출장지 이름은 항상 규칙. */
 /** 한 줄 자동 작성은 템플릿이 있으니 AI 를 오래 기다리지 않는다 (AI 시간 초과 45초 × 모델 2개 = 90초 동안 '작성 중…' 이던 문제) */
-const AI_QUICK_MS = 20000;
+const AI_QUICK_MS = 20000, AI_REPORT_MS = 45000;   // 보고서는 작업일지를 통째로 붙여 넣기도 해서 더 기다림
 const withDeadline = (p, ms) => Promise.race([p, new Promise((_, j) => setTimeout(() => j(new Error(`AI 응답이 ${ms / 1000}초 넘게 없어요`)), ms))]);
 async function quick(memo) {
   const cfg = store.config();
@@ -583,19 +626,44 @@ async function quick(memo) {
   return { data, missing, source, note, fare, meals: meals && { summary: meals.summary, timed: meals.timed } };
 }
 
-async function quickReport(id, memo) {
+const SCHED = require('./engine/schedule'), legMinutes = new Map();   // 한 번 찾은 구간 소요시간 (앱을 끌 때까지)
+const timedSchedule = (plan, mode) => SCHED.buildSchedule({ ...plan, minutes: (a, b) => legMinutes.get(`${mode}|${SCHED.legKey(a, b)}`) ?? null });
+const legMode = draft => (draft.transport || {}).mode === 'transit' ? 'transit' : 'car';
+/** 일정에 나온 이동 구간을 지도에서 찾아 도착 시각을 다시 계산. 못 찾은 구간은 추정값 그대로 */
+async function reportTimes(id, plan) {
+  const draft = runner.reportDraft(store, store.config(), id), mode = legMode(draft), t = draft.transport || {}, keys = naverKeys(), need = new Map();
+  const places = keys ? q => require('./engine/places').searchPlaces(q, { keys, fetch: net.fetch }) : null;
+  const end = x => ({ ...x, geo: t.place && Number(t.place.lng) && x.search === t.to ? { name: t.place.name || x.search, lng: t.place.lng, lat: t.place.lat } : null });   // 신청 때 고른 장소는 그 좌표로
+  for (const { from, to } of SCHED.buildSchedule(plan).legs) {
+    const key = `${mode}|${SCHED.legKey(from, to)}`;
+    if (!legMinutes.has(key) && from.search && to.search) need.set(key, { from: end(from), to: end(to) });
+  }
+  const legs = [...need], one = async ([key, x]) => {
+    const n = await require('./engine/naver').lookupMinutes({ makeWindow: () => makeNaverWindow({ quiet: true }), mode, ...x, places, debugDir: app.isPackaged ? null : path.join(__dirname, '..', 'debug') });
+    if (n) legMinutes.set(key, n);
+  };
+  for (let k = 0; k < legs.length; k += 3) await Promise.all(legs.slice(k, k + 3).map(one));   // 한 구간에 20초쯤 걸려 세 개씩 같이
+  const { rows, period } = timedSchedule(plan, mode);
+  return { schedule: rows, period };
+}
+async function quickReport(id, memo, { period = '', tolls = [] } = {}) {
   const cfg = store.config();
-  const draft = runner.reportDraft(store, cfg, id);
+  const draft = runner.reportDraft(store, cfg, id), timed = store.load(id).apply.scope !== '해외';   // 해외는 국내 지도로 시각을 못 정해 날짜별 한 줄
+  const withTimes = (r, d = {}) => {
+    const plan = timed ? SCHED.schedulePlan({ draft, period, origin: cfg.defaultOrigin, memo, visits: d.visits, homeArrive: d.home_arrive, tolls }) : null; if (!plan) return r;
+    const s = timedSchedule(plan, legMode(draft)), { visits, home_arrive, ...data } = r.data;
+    return { ...r, data: { ...data, schedule: s.rows, period: s.period }, plan };
+  };
   const ai = aiSettings(cfg);
   if (ai && memo.trim()) {
     try {
-      const d = await withDeadline(AI.draftReport(ai, draft, memo), AI_QUICK_MS);
+      const d = await withDeadline(AI.draftReport(ai, draft, memo, { timed }), AI_REPORT_MS);
       // AI 가 비워서 돌려준 칸(출장지·기간 등)이 신청서 값을 지우지 않게: 값이 있는 것만 덮어씀 (실제로 출장지가 지워져 "출장지을 넣어 주세요" 로 막혔음)
-      const filled = Object.fromEntries(Object.entries(d || {}).filter(([k, v]) => k !== 'category' && v !== '' && v != null && !(Array.isArray(v) && !v.length)));
-      return { data: { ...draft, ...filled, expenses: draft.expenses, attachments: draft.attachments, trip_id: id }, source: AI.PROVIDERS[ai.provider].label };
-    } catch (e) { return { data: Q.quickReport(draft, memo), source: 'template', note: `AI 작성 실패로 템플릿을 썼어요: ${e.message}` }; }
+      const filled = Object.fromEntries(Object.entries(d || {}).filter(([k, v]) => k !== 'category' && k !== 'period' && v !== '' && v != null && !(Array.isArray(v) && !v.length)));
+      return withTimes({ data: { ...draft, ...filled, expenses: draft.expenses, attachments: draft.attachments, trip_id: id }, source: AI.PROVIDERS[ai.provider].label }, d || {});
+    } catch (e) { return withTimes({ data: Q.quickReport(draft, memo), source: 'template', note: `AI 작성 실패로 템플릿을 썼어요: ${e.message}` }); }
   }
-  return { data: Q.quickReport(draft, memo), source: 'template' };
+  return withTimes({ data: Q.quickReport(draft, memo), source: 'template' });
 }
 
 // ---------- dev: 파일이 바뀌면 자동 반영 ----------
@@ -659,7 +727,8 @@ async function route(p, body = {}) {
       const t = await AI.complete(ai, '한 단어로만 답해: 준비됐어?'); return { reply: String(t).trim().slice(0, 60) };
     }
     case '/api/quick': return quick(String(body.memo || ''));
-    case '/api/report-quick': return quickReport(body.id, String(body.memo || ''));
+    case '/api/report-quick': return quickReport(body.id, String(body.memo || ''), { period: String(body.period || ''), tolls: body.tolls });
+    case '/api/report-times': return reportTimes(body.id, body.plan);
     case '/api/overseas-expenses': {   // 해외출장 품의 경비 줄 (규정: 등급별 일비·숙박 한도, 신청일 환율)
       const n = v => (v === undefined || v === null || v === '') ? null : Number(String(v).replace(/[^\d.]/g, '')) || 0;
       return R.overseasExpenses({ start: body.start, end: body.end || body.start, name: cfg.name || '출장자', people: 1, rank: cfg.rank, grade: body.grade, rate: Number(body.rate) || 0,
@@ -709,18 +778,7 @@ async function route(p, body = {}) {
     case '/api/gw/status': return gwStatus();
     case '/api/gw/login': return gwLogin(body);
     case '/api/gw/forget': sessionCreds = null; store.saveConfig({ gwId: '', gwPwEnc: '' }); return { ok: true };
-    case '/api/gw/logout': {   // 그룹웨어 로그아웃: 로그인 세션·저장된 비밀번호·이 사람 정보(이름·부서)를 지운다. 아이디는 다음 로그인 편하게 남김
-      if (jobBusy()) throw new Error('작업이 진행 중이에요. 끝난 뒤 로그아웃해 주세요.');
-      for (const w of gwPopups) if (!w.isDestroyed()) w.destroy();
-      if (gwWin && !gwWin.isDestroyed()) gwWin.destroy();
-      gwWin = null; gwShown = false;   // 남아 있으면 새 작업 창이 '보는 중'으로 잠기고 팝업이 튀어나옴
-      if (viewWin && !viewWin.isDestroyed()) viewWin.destroy();
-      const ses = session.fromPartition('persist:gw');
-      await ses.clearStorageData(); await ses.clearCache();
-      sessionCreds = null; reviewAllowed = false; reviewRows = []; reviewView.close(); store.clearReviews();
-      store.saveConfig({ gwPwEnc: '', gwUser: null, name: '', budgetDept: '', budgetDepts: [], profileOf: '', hasCar: null });   // 자차 여부도 사람마다 다르니 다시 물어봄
-      return { ok: true };
-    }
+    case '/api/gw/logout': { const p = startChain.then(gwLogout); startChain = p.catch(() => {}); return p; }   // 지우는 사이 새 작업이 시작되지 않게 같은 줄에
     case '/api/gw/show': if (showNaver()) return { ok: true }; showGw(); return { ok: true };
     case '/api/gw/open': openGwViewer(cfg.baseUrl); return { ok: true };   // 상단 [그룹웨어 열기]: 사람이 쓰는 별도 창 (작업 창과 로그인만 공유)
     case '/api/gw/hide': hideGw(); return { ok: true };
@@ -812,7 +870,7 @@ async function route(p, body = {}) {
     case '/api/job/review-list': return startJob('review-list', loadReviewRows, body.title);
     case '/api/review/refresh':   // AI 검토가 도는 동안의 목록 갱신 (둘 다 읽기 요청이라 같이 돌아도 됨)
       needReview(); if (jobBusy() && job.kind !== 'review-run') throw new Error('다른 작업이 진행 중이에요.');
-      return loadReviewRows({ gwWindow: () => gwWindow(false), cfg, ui: {}, log: devLog, debugDir: null, creds: gwCreds, dev: !app.isPackaged });
+      return loadReviewRows(reviewEnv());
     case '/api/job/review-run': return startReview(body);
     case '/api/review/data': { needReview(); const ai = aiSettings(cfg); return { reviews: store.reviews(), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
     case '/api/review/rules': needReview(); return { rules: reviewRules(store.saveConfig({ reviewRules: String(body.rules || '').trim().slice(0, 20000) })) };   // 비우면 기본 기준
@@ -892,7 +950,7 @@ async function route(p, body = {}) {
     case '/api/job/pui': { const pq = R.parsePui(body.data); assertFilesExist([...pq.files, ...pq.proofs], '청구서 및 견적서'); return startJob('pui', env => runner.runPui(env, body.data), body.title); }   // 결재선·상신은 사람이   // 지출 결의할 수 있는 승인 품의 목록
     case '/api/job/settle': { const s = R.parseSettle(body.data); assertFilesExist(s.lines.flatMap(l => l.proofs || []), '영수증'); return startJob('settle', env => runner.runSettle(env, body.data), body.title); }   // 전송은 사람이
     case '/api/job/cancel': if (job) job.cancel(); return { ok: true };
-    case '/api/job': return job ? { ...job.snapshot(Number(body.since || 0)), shown: gwShown } : { state: 'none' };
+    case '/api/job': return job ? { ...job.snapshot(Number(body.since || 0)), shown: gwShown, ...(job.kind === 'review-run' ? { reviewing } : {}) } : { state: 'none' };
     case '/api/job/answer': if (job && (!body.id || body.id === job.id)) { job.answer(body.value); if (gwShown) hideGw(); } return { ok: true };   // 다른 작업의 질문에 답이 가지 않게. [계속]이면 사람이 보던 작업 창을 다시 숨김 (띄워 둔 채 두면 자꾸 만져서 꼬임 — 2026-11-03). 다시 필요하면 작업이 직접 띄움
     default: throw new Error(`알 수 없는 요청: ${p}`);
   }
@@ -906,10 +964,10 @@ const ymOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0'
 let tray = null;
 function saveRepeats(list) { store.saveConfig({ puiRepeats: list }); syncBackground(); return list; }
 function showMain() { if (!mainWin || mainWin.isDestroyed()) return createMain(); if (mainWin.isMinimized()) mainWin.restore(); mainWin.show(); mainWin.focus(); }
-/** 알림 id 의 품의를 화면에서 다시 쓰게 (창이 없으면 띄운 뒤) */
-function openRemind(id) {
-  if (!mainWin || mainWin.isDestroyed()) { createMain(); mainWin.webContents.once('did-finish-load', () => setTimeout(() => mainWin && mainWin.webContents.send('pui-remind', id), 800)); return; }
-  showMain(); mainWin.webContents.send('pui-remind', id);
+/** 알림을 누르면 앱에서 이어서: 'pui-remind' 그 품의를 다시 쓰기 · 'review-open' 그 결재 보기 (창이 없으면 띄운 뒤) */
+function openFrom(channel, id) {
+  if (!mainWin || mainWin.isDestroyed()) { createMain(); mainWin.webContents.once('did-finish-load', () => setTimeout(() => mainWin && mainWin.webContents.send(channel, id), 800)); return; }
+  showMain(); mainWin.webContents.send(channel, id);
 }
 function syncBackground() {
   const on = keepInBackground();
@@ -932,11 +990,11 @@ function cleanDebug() {
   const fs = require('fs'), dir = path.join(app.getPath('userData'), 'debug'), old = Date.now() - 30 * 864e5;
   try { for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); try { if (fs.statSync(p).mtimeMs < old) fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* 다음에 */ } } } catch (e) { /* 폴더 없음 */ }
 }
-function remindNotify(title, body, onClick) {
+function remindNotify(title, body, onClick, act = '지금 올리기') {
   const mac = process.platform === 'darwin';
   try {
     // 맥 소리는 아래서 직접(두 번 안 나게). 닫을 때까지 남는 건 배포본 Info.plist 의 alert 스타일 덕 (개발 모드 Electron 은 배너라 사라짐)
-    const n = new Notification({ title, body, icon: ICON, silent: mac, timeoutType: 'never', ...(onClick ? { actions: [{ type: 'button', text: '지금 올리기' }], closeButtonText: '나중에' } : {}) });
+    const n = new Notification({ title, body, icon: ICON, silent: mac, timeoutType: 'never', ...(onClick ? { actions: [{ type: 'button', text: act }], closeButtonText: '나중에' } : {}) });
     if (onClick) { n.on('click', onClick); n.on('action', onClick); }
     liveNotes.add(n); for (const ev of ['click', 'close', 'action']) n.on(ev, () => liveNotes.delete(n));   // 잡아 두지 않으면 GC 로 사라져 몇 시간 뒤 누른 클릭이 안 먹음
     n.show();
@@ -951,7 +1009,7 @@ function remindDueNow() {
   for (let due = R.dueRepeat(repeats()); due; due = R.dueRepeat(repeats())) {
     const { rep, ym } = due;
     saveRepeats(repeats().map(r => r.id === rep.id ? { ...r, last: ym } : r));   // 이번 달 알림 보냄
-    remindNotify('🔔 지출 품의 올릴 때예요', `${rep.data.memo}\n새로 받은 청구서 및 견적서만 넣고 보내면 돼요.`, () => openRemind(rep.id));
+    remindNotify('🔔 지출 품의 올릴 때예요', `${rep.data.memo}\n새로 받은 청구서 및 견적서만 넣고 보내면 돼요.`, () => openFrom('pui-remind', rep.id));
   }
 }
 
@@ -968,7 +1026,8 @@ app.whenReady().then(() => {
   // macOS Dock 아이콘은 번들 아이콘(build/icon.png, 애플 규격대로 둘레 여백 있음)을 그대로 쓴다.
   // 여기서 setIcon(꽉 찬 icon-512)으로 덮으면 다른 앱보다 크게 보인다. 개발 모드는 brand-dev-electron.js 가 같은 아이콘을 넣어 둔다.
   store = new Store(process.env.TRIP_ASSISTANT_DATA || app.getPath('userData'));
-  reviewView = createReviewView({ getWin: () => mainWin, partition: 'persist:gw', icon: ICON, onChanged: closed => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-changed', Boolean(closed)); } });
+  reviewView = createReviewView({ getWin: () => mainWin, partition: 'persist:gw', icon: ICON, onChanged: closed => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-changed', Boolean(closed)); },
+    onLogout: () => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-logout'); }, onAlert: onGwAlert });
   if (!app.isPackaged) uiReady = watchUi();
   const hidden = keepInBackground() && (process.argv.includes('--hidden') || app.getLoginItemSettings().wasOpenedAsHidden);   // 로그인 자동 시작: 창 없이 트레이로
   if (!hidden) createMain();

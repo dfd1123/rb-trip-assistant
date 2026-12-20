@@ -22,8 +22,11 @@ const dialog = title => { const heads = byText(title).reverse();
   for (const h of heads) { let p = h; while (p && p !== document.body) {
     if (okButtons(p).length) return p; p = p.parentElement; } }
   return null; };
-const loginId = () => all('input').find(e => vis(e) && !e.disabled && !e.readOnly && /^(text|email|tel|)$/i.test(e.getAttribute('type') || '') && !/date|search|검색|captcha/i.test((e.name || '') + (e.id || '') + (e.placeholder || '') + (e.className || '')));
-const loginPw = () => all('input[type=password]').find(e => vis(e) && !e.disabled);
+// 자동 로그아웃되면 주소는 그대로이고 화면 위에 로그인 창만 뜬다. [다음]을 눌러야 비밀번호 칸이 나옴
+const logoutBox = () => /login/i.test(location.href) ? null : document.querySelector('.loginForm');
+const onLogin = () => /login/i.test(location.href) || !!logoutBox() || all('input[type=password]').some(vis);
+const loginId = () => all('input', logoutBox() || document).find(e => vis(e) && !e.disabled && !e.readOnly && /^(text|email|tel|)$/i.test(e.getAttribute('type') || '') && !/date|search|검색|captcha/i.test((e.name || '') + (e.id || '') + (e.placeholder || '') + (e.className || '')));
+const loginPw = () => all('input[type=password]', logoutBox() || document).find(e => vis(e) && !e.disabled);
 // 캔버스 그리드(RealGridJS 1.x, OBTDataGrid): 화면에 글자가 없으므로 React 내부에서 GridView·DataProvider 를 찾아 쓴다
 const rgFind = (root, startEl) => {
   const el = startEl || (root || document).querySelector('[data-orbit-component=OBTDataGrid]') || (root || document).querySelector('canvas');

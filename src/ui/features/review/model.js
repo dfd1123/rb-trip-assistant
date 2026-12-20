@@ -1,14 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { createStore } from '../../lib/store';
 import { rpc, queryClient, getMeta, saved } from '../../lib/api';
-import { runJob, whenJobIdle, jobState, alertErr, cancelJob } from '../../lib/job';
+import { runJob, watchJob, isReviewing, whenJobIdle, jobState, alertErr, cancelJob } from '../../lib/job';
 import { ui } from '../../lib/ui';
 import { go, goTab, currentTab } from '../../lib/router';
 
 export const VERDICT = { critical: '반려 권고', warning: '확인 필요', pass: '정상' }, LEVEL = { fail: '불일치', warn: '확인', pass: '정상' };
 
-/** known: 이 로그인이 회계팀인지 확인했음 · running: 검토 중인 문서들 · job: {done, total} · paused: 사람이 [검토 중지]를 누름 · drafts·picks: 문서별로 쓰던 댓글과 @ 로 고른 사람 */
-const INIT = { rows: [], known: false, sel: '', running: [], job: null, loading: false, paused: false, drafts: {}, picks: {}, posting: '', hint: '왼쪽에서 문서를 고르세요.', opened: 0 };
+/** known: 회계팀인지 확인했음 · paused: 사람이 [검토 중지]를 누름
+ *  picks: @ 로 고른 사람 · expired: 문서를 보던 중 그룹웨어가 로그아웃함 */
+const INIT = { rows: [], known: false, sel: '', running: [], job: null, loading: false, paused: false, drafts: {}, picks: {}, posting: '', hint: '왼쪽에서 문서를 고르세요.', opened: 0, expired: false };
 export const rv = createStore(INIT);
 
 /* ---------- AI 검토 결과 {reviews: {문서: 결과}, rules, ai} ---------- */
@@ -31,16 +32,17 @@ async function applyList(r) {
   else queryClient.invalidateQueries({ queryKey: ['review', 'comments'] });
   autoReview();
 }
-export function loadReview(user = false) {
+export async function loadReview(user = false) {
   const onEnd = () => rv.set({ loading: false });
   rv.set({ loading: true });
+  if (!rv.get().job) await resumeReview();
   if (rv.get().job) { rpc('/api/review/refresh').then(applyList).catch(e => { if (user) alertErr(e.message); }).finally(onEnd); return; }
   runJob('미결문서 불러오기', '/api/job/review-list', {}, applyList, { quiet: true, dim: false, userAction: user, onEnd, onSkip: () => { if (shown()) setTimeout(loadReview, 5000); } });
 }
 /** 문서 열기 ('' 이면 닫기) */
 export function pickDoc(id) {
   const d = rv.get().rows.find(x => x.docId === id);
-  rv.set({ sel: d ? id : '', hint: d ? '문서를 여는 중이에요…' : INIT.hint });
+  rv.set({ expired: false, sel: d ? id : '', hint: d ? '문서를 여는 중이에요…' : INIT.hint });
   if (shown()) go('review', d ? id : '', { replace: true });
   rpc(d ? '/api/review/open' : '/api/review/close', d ? { docId: d.docId, formId: d.formId } : {}).then(() => rv.set(s => ({ opened: s.opened + 1 }))).catch(e => rv.set({ hint: e.message }));
 }
@@ -59,16 +61,26 @@ export function runReview(ids, auto = false) {
     if (!confirm(`미결 결의서의 본문, 참조 문서, 첨부 증빙, 댓글을 외부 AI(${ai})로 보내 검토해요. 앞으로 새 문서도 목록을 읽을 때 자동으로 보내요.\n\n전산·보안팀 확인을 받았을 때만 계속해 주세요. 계속할까요?`)) return rv.set({ paused: true });
     saved.set(okKey(), '1');
   }
+  const [onDone, opt] = track(ids, ids.length);
+  runJob('AI 결재 검토', '/api/job/review-run', { ids }, onDone, { ...opt, userAction: !auto });
+}
+/** 화면을 새로 열었는데 검토가 돌고 있으면 이어서 봄. 목록을 새 작업으로 읽으면 그 검토가 끊김 */
+async function resumeReview() {
+  const s = await jobState(); if (rv.get().job || !isReviewing(s) || !s.reviewing) return;
+  const [onDone, opt] = track(s.reviewing.left, s.reviewing.total);
+  watchJob('AI 결재 검토', onDone, opt);
+}
+function track(left, total) {
   const id = {}; let ok = false, skipped = false;   // id: 이 검토가 아직 화면의 검토인지
-  rv.set({ paused: false, running: ids, job: { id, done: 0, total: ids.length } });
-  runJob('AI 결재 검토', '/api/job/review-run', { ids }, () => { ok = true; }, { quiet: true, dim: false, lock: false, userAction: !auto, onSkip: () => { skipped = true; }, onEnd: async () => {
+  rv.set({ paused: false, running: left, job: { id, done: total - left.length, total } });
+  return [() => { ok = true; }, { quiet: true, dim: false, lock: false, onSkip: () => { skipped = true; }, onEnd: async () => {
     if (rv.get().job?.id !== id) return;
     rv.set({ job: null, running: [] });
     if (ok) return queryClient.fetchQuery({ ...DATA, staleTime: 0 }).then(autoReview, () => {});   // 도는 사이 새로 온 문서. 진행 소식이 '끝남'보다 늦게 올 수 있어 저장된 결과로 다시 봄
     const s = skipped ? null : await jobState();
     if (rv.get().paused || (s?.kind === 'review-run' && s.state === 'error')) return;
     await whenJobIdle(); autoReview();   // 다른 작업에 자리를 내준 것이면 끝나고 남은 문서부터
-  } });
+  } }];
 }
 export const stopReview = () => { rv.set({ paused: true }); cancelJob(); };
 
@@ -76,6 +88,8 @@ let timer;
 /** 메인이 보내는 소식: 문서가 처리됐을 수 있음 · 검토 진행 */
 export function listenReview() {
   window.api.onReviewChanged?.(closed => { if (closed) rv.set({ hint: '문서가 닫혔어요. 왼쪽에서 다시 고르면 열려요.' }); clearTimeout(timer); timer = setTimeout(loadReview, 1000); });
+  window.api.onReviewLogout?.(() => { ui.set({ gw: 'bad' }); rv.set({ expired: true, hint: '오래 쓰지 않아 그룹웨어에서 로그아웃됐어요.' }); });
+  window.api.onReviewOpen?.(id => go('review', id));
   window.api.onReviewProgress?.(({ docId, state, review }) => {
     if (review) {
       patchData({ reviews: { ...getData().reviews, [docId]: review } });

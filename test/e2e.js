@@ -64,6 +64,19 @@ app.whenReady().then(async () => {
       assert.equal(await g.autoLogin('tester', 'pw1234'), true, '아이디를 고쳐 다시 로그인하면 성공해야 함');
       await gw.webContents.executeJavaScript("localStorage.removeItem('auth'); location.hash='#/login'; location.reload()"); await new Promise(r => setTimeout(r, 1500));
       console.log('  아이디 고쳐서 다시 로그인 OK');
+      // 로그아웃 직후: 로그인 화면이 뜨기 전 6초쯤 'Loading' 만 보임 → '로그인됨'으로 보면 안 됨 (틀린 비밀번호로도 들어가졌음 2026-12-20)
+      const js = s => gw.webContents.executeJavaScript(s), reset = async () => { await js("localStorage.removeItem('auth'); for (const c of ['oAuthToken','signKey']) document.cookie = c + '=; path=/; max-age=0'"); await gw.webContents.loadURL('about:blank'); };
+      await reset(); mock.setSlowLogin({ ms: 6000, text: 'Loading' });
+      assert.equal(await g.loginNeeded(), true, 'Loading 중을 로그인된 것으로 보면 안 됨');
+      assert.equal(await g.autoLogin('tester', 'pw1234'), true);
+      // 서버 세션만 끊김: 쿠키가 남아 로그인된 듯 보이다가, 연 화면이 늦게 로그인으로 넘어감 → 로그인하고 이어서 열기
+      await js("localStorage.removeItem('auth')"); mock.setSlowLogin({ ms: 4000, text: '메뉴' });
+      const g2 = new Amaranth({ win: gwWindow(), baseUrl: url, ui, log: () => {}, creds: () => ({ id: 'tester', pw: 'pw1234' }) });
+      await gw.webContents.loadURL('about:blank'); await gw.webContents.loadURL(url + '/?x');
+      await g2.openBudgetList();
+      assert.ok(await js("!!localStorage.auth && location.hash.includes('NCA0018')"), '로그인한 뒤 품의서입력이 열려야 함');
+      mock.setSlowLogin(null); await reset(); await g.loginNeeded();
+      console.log('  늦게 뜨는 로그인 화면 OK');
     }
     const t0 = Date.now();
     const { id } = await runner.runApply(env, data);

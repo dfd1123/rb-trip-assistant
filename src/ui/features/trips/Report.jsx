@@ -12,7 +12,7 @@ import { options } from '../../components/options';
 import { askMeta } from '../../components/MetaDialog';
 import { MEALS, claimable, guessNoVat, guessPeople, toRow, withPeople } from './rows';
 
-const EXAMPLES = ['SDK 래핑 완료, 실기에서 제어·상태조회 검증 통과. 그리퍼 토크 이슈는 다음주 재검증 예정', 'KAI 로봇 정비 완료, 감속기 교체 후 정상 동작 확인', '고객사 데모 진행, 추가 요구사항 3건 받아옴'];
+const EXAMPLES = ['구미 AMR 배터리·통신 조치, 16일은 대전에서 모터 교체', 'SDK 래핑 완료, 실기에서 제어·상태조회 검증 통과. 그리퍼 토크 이슈는 다음주 재검증 예정', 'KAI 로봇 정비 완료, 감속기 교체 후 정상 동작 확인', '고객사 데모 진행, 추가 요구사항 3건 받아옴'];
 const PAY = { personal: '개인', card: '법인카드' };
 
 /** [그룹웨어에 정산 입력하기]: 빈 칸 → 증빙 → 인원·적요 채우기 → 식대 한도 → 출장구분·자금과목 → 보낼 내용 확인 → 작업 시작 */
@@ -48,7 +48,7 @@ async function submit(rp, title, setFilling) {
     <div className="cf-title">{title}</div>
     <dl className="cf-grid"><dt>출장일시</dt><dd>{d.period}</dd><dt>출장지</dt><dd>{d.destination}{d.visit_org && d.visit_org !== d.destination ? ` · ${d.visit_org}` : ''}</dd>
       <dt>출장구분</dt><dd>{d.category}{d.project ? ` · ${d.project}` : ''}</dd><dt>자금과목</dt><dd>{d.fund}</dd>
-      <dt>보고사항</dt><dd>{d.report}</dd><dt>일정</dt><dd>{d.schedule.map((s, i) => <span key={i}>{i > 0 && <br />}{s.date} {s.place} — {s.detail}</span>)}</dd></dl>
+      <dt>보고사항</dt><dd>{d.report}</dd><dt>일정</dt><dd>{d.schedule.map((s, i) => <span key={i}>{i > 0 && <br />}{s.date}{s.est && <em className="est">추정</em>} {s.place} — {s.detail}</span>)}</dd></dl>
     <div className="cf-sec">채주로 들어갈 내용{pre.some(e => e.dup) && <span className="sub"> (같은 날 식대는 한 줄로)</span>}</div>
     {pre.length ? <table className="cf-tbl"><thead><tr><th>예산과목</th><th>거래처비고</th><th>결제</th><th>증빙</th><th style={{ textAlign: 'right' }}>금액</th></tr></thead>
       <tbody>{pre.map((e, i) => <tr key={i}><td>{item ? <>{item}<br /><span className="sub">{name(e)}</span></> : name(e)}</td><td>{e.memo}</td><td>{PAY[e.pay] || '개인'}{e.pay === 'card' && (e.noVat ? ' · 면세' : ` · 부가세 ${won(Math.floor(e.amount / 11))}`)}</td><td>{e.proofs ? <span className="cf-ok">✓{e.proofs > 1 && ` ${e.proofs}`}</span> : <span className="cf-no">없음</span>}</td><td className="n">{won(e.amount)}</td></tr>)}</tbody>
@@ -85,7 +85,7 @@ export function Report({ rp, shown }) {
       <Steps v={v} />
       <DropZone id="r_drop" onFiles={rp.addFiles}><b>① 영수증·증빙을 여기에 끌어다 놓기 (선택)</b><span>이미지·PDF 여러 개 한꺼번에 — 정산할 게 없으면 비워 두세요</span><Btn small id="btnPickReceipts" onClick={async () => rp.addFiles((await rpc('/api/pick-proofs', { many: true })).paths || [])}>파일 고르기</Btn></DropZone>
       <div className="chips" id="rq_files" style={{ margin: '0 0 10px' }}>{v.files.map((p, i) => <span key={p} className="chip"><span className="nm" title={p}>{baseName(p)}</span><button type="button" title="빼기" onClick={() => rp.setFiles(v.files.filter((_, k) => k !== i))}>×</button></span>)}</div>
-      <div className="qrow"><TypingArea id="rq_memo" examples={EXAMPLES} head="② 예: " reg={f('memo', { onChange: rp.sync })} /><Btn primary glow id="btnRQuick" disabled={blank(v.memo) || rp.busy} onClick={rp.quick}>✦ 자동 작성</Btn></div>
+      <div className="qrow"><TypingArea id="rq_memo" examples={EXAMPLES} head="② 예: " reg={f('memo', { onChange: rp.sync })} title="한 줄이면 돼요. 작업일지나 카톡을 그대로 붙여 넣으면 더 자세히 써요" /><Btn primary glow id="btnRQuick" disabled={blank(v.memo) || rp.busy} onClick={rp.quick}>✦ 자동 작성</Btn></div>
       <div className="qstatus" id="rq_status" role="status">{rp.status}</div>
       <Link className="pre-skip" id="rManual" onClick={rp.start}>직접 하나씩 입력할게요 ›</Link>
     </div>
@@ -103,8 +103,9 @@ export function Report({ rp, shown }) {
         <Row label="담당업무 및 보고사항" top><textarea id="r_report" style={{ minHeight: 140 }} placeholder="수행 내용, 결과, 이슈, 후속 조치" {...f('report')} /></Row>
       </div>
       <div className="card"><h2>출장일정</h2>
-        <table className="ed" id="r_sched"><thead><tr><th style={{ width: '16%' }}>일자</th><th style={{ width: '24%' }}>장소</th><th>세부 활동 내용</th><th /></tr></thead><tbody>{rp.sched.fields.map((r, i) => <tr key={r.id}><td><input {...f(`sched.${i}.date`)} /></td><td><input {...f(`sched.${i}.place`)} /></td><td><textarea style={{ minHeight: 38 }} {...f(`sched.${i}.detail`)} /></td><td><Btn small aria-label="이 줄 지우기" onClick={() => rp.sched.remove(i)}>✕</Btn></td></tr>)}</tbody></table>
-        <Btn small id="btnAddDay" style={{ marginTop: 6 }} onClick={() => rp.sched.append({ date: '', place: '', detail: '' }, { shouldFocus: false })}>+ 일정 추가</Btn></div>
+        {v.sched.some(s => s.est) && <p className="sub" id="r_est"><em className="est">추정</em> 은 지도 소요시간이나 기본 근무시간으로 넣은 시각이에요. 실제와 다르면 고쳐 주세요. 그룹웨어에는 시각만 들어가요.</p>}
+        <table className="ed" id="r_sched"><thead><tr><th style={{ width: '27%' }}>일자·시각</th><th style={{ width: '22%' }}>장소</th><th>세부 활동 내용</th><th /></tr></thead><tbody>{rp.sched.fields.map((r, i) => <tr key={r.id} className={v.sched[i]?.est ? 'est' : undefined}><td><div className="when"><input {...f(`sched.${i}.date`, { onChange: () => form.setValue(`sched.${i}.est`, false) })} />{v.sched[i]?.est && <em className="est">추정</em>}</div></td><td><input {...f(`sched.${i}.place`)} /></td><td><textarea rows={1} style={{ minHeight: 38 }} {...f(`sched.${i}.detail`)} /></td><td><Btn small aria-label="이 줄 지우기" onClick={() => rp.sched.remove(i)}>✕</Btn></td></tr>)}</tbody></table>
+        <Btn small id="btnAddDay" style={{ marginTop: 6 }} onClick={() => rp.sched.append({ date: '', place: '', detail: '', est: false }, { shouldFocus: false })}>+ 일정 추가</Btn></div>
       <Expenses rp={rp} total={pays.reduce((s, r) => s + num(r.amount), 0)} out={v.exps.filter(r => !claimable(r, rp.mode)).length} />
       <AiChat key={doc?.id} ids={{ prompt: 'btnRPrompt', copied: 'rcopied', paste: 'rPaste', fill: 'btnRFill', err: 'rErr' }} steps={['위 "한 줄 메모" 칸에 출장에서 한 일 쓰기', '[프롬프트 복사] → AI에 붙여 넣고 보내기', '답변 전체를 아래에 붙여 넣기']}
         missing={'위 "한 줄 메모" 칸에 한 일을 먼저 써 주세요.'} copiedText="메모까지 포함해 복사됨" getPrompt={() => { if (!blank(v.memo)) return doc.prompt + v.memo.trim() + '\n'; focusNow('#rq_memo'); return null; }} onFill={d => rp.fill({ ...rp.data(true), ...d })} />

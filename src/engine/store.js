@@ -65,6 +65,15 @@ class Store {
     return c;
   }
 
+  /** 자차 설정을 사람(사원코드)별로 보관: 지금 사람 것을 넣어 두고 empCd 것을 꺼낸 patch. 처음 보는 사람이면 hasCar null → 물어봄 */
+  carFor(empCd) {
+    const c = this.config(), old = c.gwUser?.empCd, cars = { ...c.cars };
+    if (old === empCd || (!old && (c.hasCar != null || !cars[empCd]))) return {};
+    if (old && c.hasCar != null) cars[old] = { hasCar: c.hasCar, carFuel: c.carFuel, carType: c.carType };
+    const { hasCar, carFuel, carType } = DEFAULT_CONFIG;
+    return { cars, ...(cars[empCd] || { hasCar, carFuel, carType }) };
+  }
+
   // 결재 검토 결과 { docId: { verdict, checks, …, memo, status } }. 본문·첨부 원본은 넣지 않음
   get reviewsPath() { return path.join(this.dir, 'reviews.json'); }
   reviews() { try { return JSON.parse(fs.readFileSync(this.reviewsPath, 'utf8')) || {}; } catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return {}; throw e; } }   // 잠긴 파일을 빈 것으로 보고 덮어쓰지 않게

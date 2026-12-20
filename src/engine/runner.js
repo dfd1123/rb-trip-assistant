@@ -450,7 +450,7 @@ async function runProfile(env, { force = false } = {}) {
   await gw.ensureLogin();
   log('그룹웨어에서 내 정보를 읽어요.');
   const me = await gw.readProfile();
-  if (me.coCd && me.deptCd && me.empCd) store.saveConfig({ gwUser: { coCd: me.coCd, deptCd: me.deptCd, empCd: me.empCd } });   // 다른 계정이면 코드도움 API 를 그 사람으로
+  if (me.coCd && me.deptCd && me.empCd) store.saveConfig({ ...store.carFor(me.empCd), gwUser: { coCd: me.coCd, deptCd: me.deptCd, empCd: me.empCd } });   // 다른 계정이면 코드도움 API 를 그 사람으로
   let depts = [];
   try { const { user, gisu } = await apiArgs(env, gw); depts = await gw.budgetDeptList(user, gisu); } catch (e) { log(`(사업코드 목록을 못 읽었어요: ${e.message})`); }
   if (!depts.length) depts = cfg.budgetDepts || [];   // 못 읽으면 지난번 목록 (내 부서 하나로 덮어쓰지 않음)
@@ -568,12 +568,12 @@ async function runDeleteTrip(env, id) {
 async function runReviewList(env) {
   const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
   const dept = await gw.apiMyDept();
-  if (!R.canReview(dept, env.dev)) return { allowed: false, rows: [] };
+  if (!R.canReview(dept, env.dev)) return { allowed: false, team: false, rows: [] };
   const diag = env.dev ? { at: new Date().toISOString(), dept } : null;
   try {
     const rows = await gw.apiPendingDocs({ diag });
     env.log(`미결문서 ${rows.length}건`);
-    return { allowed: true, rows: rows.map(r => ({ ...r, review: R.isReviewForm(r.form) })) };
+    return { allowed: true, team: R.canReview(dept), rows: rows.map(r => ({ ...r, review: R.isReviewForm(r.form) })) };
   } catch (e) { if (diag) diag.error = e.message; throw e; }
   finally { if (diag && env.debugDir) try { const fs = require('fs'); fs.mkdirSync(env.debugDir, { recursive: true }); fs.writeFileSync(require('path').join(env.debugDir, 'review-list.json'), JSON.stringify(diag, null, 1)); } catch (e) { /* 진단 */ } }
 }

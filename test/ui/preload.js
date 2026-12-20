@@ -14,7 +14,7 @@ window.T = { inflight: 0, log: [], confirms: [] };
 ipcRenderer.on('emit', (_e, name, arg) => (on[name] || []).forEach(f => f(arg)));
 const sub = name => f => (on[name] ||= []).push(f);
 window.api = {
-  onDevStale: sub('dev-stale'), onPuiRemind: sub('pui-remind'), onReviewChanged: sub('review-changed'), onReviewProgress: sub('review-progress'),
+  onDevStale: sub('dev-stale'), onPuiRemind: sub('pui-remind'), onReviewChanged: sub('review-changed'), onReviewProgress: sub('review-progress'), onReviewOpen: sub('review-open'), onReviewLogout: sub('review-logout'),
   call: async (route, body) => {
     const poll = route === '/api/job';
     if (!poll) window.T.inflight++;

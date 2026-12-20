@@ -3,9 +3,10 @@ import { useForm, useWatch } from 'react-hook-form';
 import { rpc } from '../../lib/api';
 import { jobUi, alertErr } from '../../lib/job';
 import { dialogs, openDialog, Modal } from '../../lib/dialog';
-import { useAction } from '../../lib/ui';
+import { ui, useAction } from '../../lib/ui';
 import { useShown, useSub, useTabEnter } from '../../lib/router';
 import { Btn, RefreshIcon } from '../../components/bits';
+import { checkGw } from '../../app/session';
 import { options } from '../../components/options';
 import { rv, useData, getData, reviewOf, todo, VERDICT, LEVEL, loadReview, resetReview, pickDoc, runReview, stopReview, listenReview, saveRules } from './model';
 import { Report } from './Report';
@@ -49,7 +50,7 @@ function Evidence({ r }) {
 
 /** 결재 원본 자리. 그룹웨어 화면은 늘 앱 화면 위에 그려지므로 자리를 따라가게 하고, 안내 창이 뜨면 숨긴다 */
 function DocHost({ hidden }) {
-  const host = useRef(null), last = useRef(''), { sel, hint, opened } = rv.use();
+  const host = useRef(null), last = useRef(''), { sel, hint, opened, expired } = rv.use();
   const shown = useShown('review'), covered = dialogs.use(s => s.list.length > 0), busy = jobUi.use(s => s.dim || s.panel || !!s.text);
   const on = !!sel && shown && !hidden && !covered && !busy;
   useLayoutEffect(() => { last.current = ''; }, [opened]);
@@ -61,7 +62,7 @@ function DocHost({ hidden }) {
     };
     place(); const ro = new ResizeObserver(place); ro.observe(host.current); return () => ro.disconnect();
   }, [on, opened]);
-  return <div id="rvHost" ref={host} className={hidden ? 'hidden' : undefined}><p id="rvHint">{hint}</p></div>;
+  return <div id="rvHost" ref={host} className={hidden ? 'hidden' : undefined}><p id="rvHint">{hint}</p>{expired && <Btn primary id="rvLogin" onClick={() => checkGw()}>다시 로그인</Btn>}</div>;
 }
 
 function RulesDialog({ close }) {
@@ -72,11 +73,12 @@ function RulesDialog({ close }) {
 }
 
 export default function Review() {
-  const shown = useShown('review'), data = useData(), { rows, sel, known } = rv.use();
+  const shown = useShown('review'), data = useData(), { rows, sel, known, expired } = rv.use(), gw = ui.use(s => s.gw);
   const [card, setCard] = useState(''), [ev, setEv] = useState(false), [fold, setFold] = useState(false);
   const { register, control } = useForm({ defaultValues: { q: '', v: '' } }), [q, v] = useWatch({ control, name: ['q', 'v'] });
   const want = useSub('review');
   useEffect(listenReview, []);
+  useEffect(() => { if (expired && gw === 'ok') pickDoc(sel); }, [expired, gw]);
   useEffect(() => { if (want && want !== sel && rows.some(d => d.docId === want)) pickDoc(want); }, [want, rows]);   // 주소의 문서 열기 (새로고침 뒤 포함)
   useTabEnter('review', () => loadReview());
   useAction('review.load', () => loadReview()); useAction('refresh.review', () => { loadReview(); return true; }); useAction('review.ensure', () => { if (!known) loadReview(); }); useAction('review.reset', resetReview);

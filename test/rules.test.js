@@ -826,6 +826,20 @@ test('설정 파일을 못 읽으면(깨짐·잠김) 기본값으로 덮어쓰�
   s.save('t', { a: 1 }); assert.deepEqual(s.load('t'), { a: 1 }); assert.ok(!fs.existsSync(path.join(dir, 'trips', 't', 'trip.json.tmp')));
 });
 
+test('자차 설정은 사람별로 기억: 로그아웃 뒤 다시 로그인하면 안 묻고, 다른 사람이면 물음', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { Store } = require('../src/engine/store');
+  const s = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'ta-car-')));
+  const login = empCd => s.saveConfig({ ...s.carFor(empCd), gwUser: { empCd } }), logout = () => s.saveConfig({ hasCar: null, ...s.carFor(''), gwUser: null });
+  const car = () => { const c = s.config(); return [c.hasCar, c.carFuel, c.carType]; };
+  login('A'); assert.equal(s.config().hasCar, null);
+  s.saveConfig({ hasCar: true, carFuel: 'diesel', carType: '6' }); logout(); assert.equal(s.config().hasCar, null);
+  login('B'); assert.deepEqual(car(), [null, 'gasoline', '1']);
+  s.saveConfig({ hasCar: false });
+  login('A'); assert.deepEqual(car(), [true, 'diesel', '6']);   // 로그아웃 없이 계정만 바뀜
+  logout(); login('B'); assert.equal(s.config().hasCar, false);
+});
+
 test('정산 자가 테스트 2026-10-28: 미지출액 0·면세 오판·식대 묶음·대중교통 판정·카드 자금계획일·여유분', () => {
   const L = (label, amount, memo, extra = {}) => ({ label, amount, memo, supply: amount, pay: 'personal', ...extra });
   // 미지출액 0 = 다 쓴 줄 → 넣지 않음 (빈 칸이면 품의금액)
@@ -1302,6 +1316,12 @@ test('접대비 한도 20만원 (빈 칸 아님, 0원 허용)', () => {
 });
 
 test('결재 검토 탭: 배포본은 회계팀만, 개발 실행은 모두', () => {
+  const doc = id => ({ docId: id, title: `문서 ${id}`, dept: '시험팀', user: '홍길동' }), rows = [doc('1'), doc('2'), doc('3')];
+  assert.equal(R.pendingNotice(null, { team: true, rows }), null, '처음 읽은 목록은 알리지 않음');
+  assert.equal(R.pendingNotice(new Set(['1']), { team: false, rows }), null, '회계팀이 아니면 알리지 않음');
+  assert.equal(R.pendingNotice(new Set(['1', '2', '3', '4']), { team: true, rows }), null);
+  assert.deepEqual(R.pendingNotice(new Set(['1', '2']), { team: true, rows }), { docId: '3', title: '📥 새 결재 요청이 왔어요', body: '문서 3\n시험팀 · 홍길동' });
+  assert.deepEqual(R.pendingNotice(new Set(), { team: true, rows }), { docId: '', title: '📥 새 결재 요청이 3건 왔어요', body: '문서 1 외 2건\n시험팀 · 홍길동' });
   assert.equal(R.canReview('회계팀'), true);
   assert.equal(R.canReview(' 회계 팀 '), true);
   for (const d of ['개발 2팀', '회계팀지원', '', null, undefined]) assert.equal(R.canReview(d), false, String(d));

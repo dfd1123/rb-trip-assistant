@@ -87,6 +87,12 @@ function parseCarText(text) {
   const toll = /통행료\s*([\d,]+)\s*원/.exec(line);
   return { fuel: toNum(fuel[1]), toll: toll ? toNum(toll[1]) : 0 };
 }
+/** 길찾기 첫 경로의 소요시간(분). 못 읽으면 null */
+function parseMinutes(text, mode) {
+  const transit = mode === 'transit', lines = String(text || '').split(transit ? '상세보기' : '연료비')[0].split('\n');
+  const line = lines.find(l => transit ? /^\s*(\d+\s*시간)?\s*(\d+\s*분)?\s*$/.test(l) && /\d/.test(l) : /\d\s*(시간|분).*km/.test(l)) || '', n = re => Number((re.exec(line) || [])[1] || 0);
+  return n(/(\d+)\s*시간/) * 60 + n(/(\d+)\s*분/) || null;
+}
 /** 대중교통 상세의 총 요금 */
 function parseTransitText(text) {
   const pats = [/(?:총\s*요금|요금\s*합계|카드\s*요금|총\s*금액)\s*:?\s*([\d,]+)\s*원/, /([\d,]+)\s*원\s*\(?\s*(?:카드|총)/];
@@ -554,7 +560,8 @@ function reportPrompt(draft) {
   return `너는 레인보우로보틱스 출장보고서 작성 도우미야.
 아래 [초안 YAML]의 빈 칸을 [메모]로 채워서 YAML 하나만 출력해. 설명은 쓰지 마.
 - report: '출장시 담당업무 및 보고사항'. 수행 내용, 결과, 이슈, 후속 조치를 업무 문체로 정리.
-- schedule: 날짜별 detail 에 그날 한 일(면담자, 협의사항)을 한두 문장으로.
+- report 는 일한 장소가 두 곳 이상이면 장소 이름 아래에 " - 조치 내용" 을 한 줄씩.
+- schedule: 출발·도착·업무시작·업무종료를 시각 순서로 한 줄씩. date 는 "2026.12.14 08:00" 꼴이고 메모에 시각이 없으면 날짜만. detail 은 그때 한 일(이동, 업무, 면담자, 협의사항).
 - expenses 는 실제 쓴 금액으로 고쳐. 모르면 그대로 둬.
 - 메모에 없는 사실은 지어내지 마.
 
@@ -808,7 +815,15 @@ const canReview = (dept, dev = false) => Boolean(dev) || String(dept || '').repl
 /** AI 검토 대상 양식: 지출결의서류와 계정대체 */
 const isReviewForm = form => /결의서|계정\s*대체/.test(String(form || ''));
 
-module.exports = { canReview, isReviewForm,
+/** 새 결재 요청 알림. seen 이 null 이면 처음 읽은 목록이라 안 알림. 개발 실행이어도 회계팀에게만 */
+function pendingNotice(seen, { team, rows }) {
+  const fresh = team && seen ? rows.filter(d => !seen.has(d.docId)) : [];
+  if (!fresh.length) return null;
+  const [d] = fresh, one = fresh.length === 1;
+  return { docId: one ? d.docId : '', title: one ? '📥 새 결재 요청이 왔어요' : `📥 새 결재 요청이 ${fresh.length}건 왔어요`, body: `${d.title}${one ? '' : ` 외 ${fresh.length - 1}건`}\n${[d.dept, d.user].filter(Boolean).join(' · ')}` };
+}
+
+module.exports = { parseMinutes, canReview, isReviewForm, pendingNotice,
   claimable,
   VISITOR_FORM, VISITOR_RECIPIENTS, VISITOR_AREAS, VISITOR_SHOOTS, VISITOR_LINES, visitorTitle, visitorUrgent, parseVisitor,
   NO_VAT, RECEIPT_KINDS, NO_VAT_KINDS, placeTokens, AMBIGUOUS_PLACES,

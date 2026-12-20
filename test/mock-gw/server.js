@@ -11,6 +11,7 @@ const FIX = path.join(__dirname, '..', 'fixtures');
 const saved = [];
 let pending = [];     // 미결문서 (setPending)
 let review = { docs: {}, files: {} };   // 결재 검토용 본문·참조·첨부·댓글 (setReview)
+let slow = null;     // 로그인 화면이 늦게 뜨는 경우 {ms, text} (setSlowLogin)
 let settle = null;   // 정산 화면 상태 (settle.js). 테스트가 setSettle 로 넣고 getSettle 로 읽음
 
 const INDEX = `<!doctype html><html><head><meta charset="utf-8"><title>Amaranth 10 (mock)</title><style>
@@ -49,7 +50,9 @@ window.fetch=async(url,opt)=>{ const u=String(url);
   if(u.endsWith('/eap/eap105A04')){ if(JSON.parse(opt.body).nMenuID!=='1001000') return ok({map:{list:[],totalCount:0}});   // 미결함은 서버에 있음 (문서 창에서 처리하면 빠짐)
     const list=await realFetch('/pending').then(r=>r.json()); return ok({map:{list,totalCount:list.length}}); }
   return realFetch(url,opt); };
+const SLOW=__SLOW__; let slowDone=!SLOW;   // 실제처럼 로그인 안 된 화면이 늦게 로그인으로 넘어감 (setSlowLogin)
 function route(){
+  if(!localStorage.auth&&!slowDone){ $('#app').textContent=SLOW.text; return setTimeout(()=>{ slowDone=true; route(); },SLOW.ms); }
   if(localStorage.auth){ document.cookie='oAuthToken=mock-token; path=/'; document.cookie='signKey=mock-key; path=/'; sessionStorage.userInfo=JSON.stringify({coCd:'1000',deptCd:'MBU1000',empCd:'250303',ucUserInfo:{deptName:localStorage.dept||'개발 2팀'}}); }
   if(!localStorage.auth){ if(location.hash!=='#/login') location.hash='#/login'; return loginPage(); }
   if(location.hash.startsWith('#/HP/NPC1023/NCA0018')) return budget();
@@ -81,6 +84,13 @@ function loginPage(){
   $('#uid').addEventListener('keydown',e=>{ if(e.key==='Enter') $('#next').click(); });
 }
 window.addEventListener('hashchange', route);
+// 자동 로그아웃: 실제처럼 주소는 그대로, 화면 위에 로그인 창만. 회사코드·아이디는 고정, [다음] 뒤에야 비밀번호 칸이 보임. 뒤 화면에는 쓸 수 있는 글 칸이 남아 있음
+window.autoLogout=(id='tester')=>{ delete localStorage.auth;
+  $('#app').insertAdjacentHTML('afterbegin','<input type="text" id="behind">');
+  document.body.insertAdjacentHTML('beforeend','<div class="dlg"><div class="loginForm"><div class="text01">자동 로그아웃 되었습니다.</div><input type="text" id="reqCompCd" placeholder="회사코드" disabled value="mockComp"><input type="text" id="reqLoginId" placeholder="아이디" disabled value="'+id+'"><input type="password" id="reqLoginPw" placeholder="비밀번호" style="display:none"><button id="lnext">다음</button><button id="lgo" style="display:none">로그인</button></div></div>');
+  const go=()=>{ if($('#reqLoginId').value==='tester'&&$('#reqLoginPw').value==='pw1234'){ localStorage.auth=1; document.querySelector('.dlg:has(.loginForm)').remove(); } };
+  $('#lnext').onclick=()=>{ $('#reqCompCd').style.display=$('#lnext').style.display='none'; $('#reqLoginPw').style.display=$('#lgo').style.display=''; };
+  $('#lgo').onclick=go; $('#reqLoginPw').addEventListener('keydown',e=>{ if(e.key==='Enter') go(); }); };
 const TOP=['품의연월','품의일','순번','품의구분','적요','총금액','결재상태','문서번호'], BOT=['부서','예산과목','품의금액','적요','첨부파일'];
 // 실제 사업코드도움: 부서코드 | 부서명, 행이 많고 보이는 행만 그림(가상 스크롤). 매니퓰레이터 사업부는 아래쪽.
 const DEPTS=[];for(let i=0;i<30;i++)DEPTS.push(['D'+(1000+i),'테스트부서'+i]);DEPTS.splice(24,0,['MBU1000','매니퓰레이터 사업부']);DEPTS.push(['P2026004','RBY1 과제 (2026)']);   // 참여연구원으로 등록된 과제도 같은 목록에 나옴
@@ -252,7 +262,7 @@ function start(port = 0) {
     if (req.url === '/pending') return send(JSON.stringify(pending), 'application/json');
     if (req.url === '/eap/eap110A21') { let b = ''; req.on('data', c => b += c); req.on('end', () => { pending = pending.filter(d => String(d.DOC_ID) !== b); res.end('{"resultCode":0}'); }); return; }
     if (req.url === '/settle/state') return send(JSON.stringify(settle), 'application/json');
-    if (req.url === '/' || req.url.startsWith('/?')) return send(INDEX.replace('__SEARCH__', process.env.MOCK_SEARCH || 'button'));
+    if (req.url === '/' || req.url.startsWith('/?')) return send(INDEX.replace('__SEARCH__', process.env.MOCK_SEARCH || 'button').replace('__SLOW__', JSON.stringify(slow)));
     if (req.url.startsWith('/popup.html')) return send(POPUP);
     if (req.url === '/compose.js') return send(fs.readFileSync(path.join(__dirname, 'compose.js'), 'utf8'), 'text/javascript; charset=utf-8');
     if (req.url.startsWith('/compose.html')) return send(COMPOSE.replace('/compose-editor.html', '/compose-editor.html' + (req.url.split('?')[1] ? '?' + req.url.split('?')[1] : '')).replace('__ORG__', JSON.stringify(ORG.filter(o => !(process.env.MOCK_NO_ORG || '').split(',').includes(o)))).replace('__TEMPDRAFT__', process.env.MOCK_TEMPDRAFT ? 'true' : 'false').replace(/__LOADING__/g, String(Number(process.env.MOCK_LOADING) || 0)).replace('__TEMPDELAY__', String(Number(process.env.MOCK_TEMPDRAFT) > 1 ? Number(process.env.MOCK_TEMPDRAFT) : 700)));
@@ -264,4 +274,4 @@ function start(port = 0) {
   return new Promise(r => srv.listen(port, '127.0.0.1', () => r({ srv, url: `http://127.0.0.1:${srv.address().port}`, saved })));
 }
 
-module.exports = { start, setPending: p => { pending = p; }, setReview: r => { review = r; }, setSettle: s => { settle = s; }, getSettle: () => settle };
+module.exports = { start, setSlowLogin: s => { slow = s; }, setPending: p => { pending = p; }, setReview: r => { review = r; }, setSettle: s => { settle = s; }, getSettle: () => settle };

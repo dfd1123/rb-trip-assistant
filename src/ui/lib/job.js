@@ -70,7 +70,10 @@ export function useJobPolling() {
 
 export const watchingJob = () => !!cur;
 export const jobState = () => rpc('/api/job').catch(() => null);
+export const isReviewing = s => isBusy(s) && s.kind === 'review-run';
 export const isBusy = s => !!s && (s.state === 'running' || s.state === 'waiting');
+/** 그룹웨어 창을 쓰는 작업이 끝나면. AI 검토는 몇 분씩 돌고 목록 읽기와 같이 돌아도 되니 기다리지 않음 */
+export async function whenGwFree() { if (!isReviewing(await jobState())) await whenJobIdle(); }
 export async function whenJobIdle() { while (cur || isBusy(await jobState())) await new Promise(r => setTimeout(r, 800)); }
 export const answer = value => { const id = cur?.id || 0; set({ ask: null, text: null }); return rpc('/api/job/answer', { value, id }); };
 export const cancelJob = () => rpc('/api/job/cancel');

@@ -42,14 +42,14 @@ export function useReport() {
   function fill(d) {
     sparkle('#reportView', () => {
       form.reset({ ...EMPTY, memo: getValues('memo'), files: getValues('files'), category: d.category || '', project: d.project || '', fund: d.fund || '', ...Object.fromEntries(FIELDS.map(k => [k, d[k] || ''])), companions: (d.companions || []).join(', '),
-        sched: (d.schedule || []).map(r => ({ date: r.date || '', place: r.place || '', detail: r.detail || '' })), exps: (d.expenses || []).map(toRow), attachments: d.attachments || [], transport: d.transport || null });
+        sched: (d.schedule || []).map(r => ({ date: r.date || '', place: r.place || '', detail: r.detail || '', est: !!r.est })), exps: (d.expenses || []).map(toRow), attachments: d.attachments || [], transport: d.transport || null });
     });
   }
   /** 엔진에 보낼 보고서. all: 금액을 비운 줄도 (화면을 다시 채우거나 저장할 때 — 못 읽은 영수증 줄과 증빙이 남게) */
   function data(all = false) {
     const x = getValues();
     return { ...cur.current.draft, category: x.category, fund: x.fund, project: x.project, ...Object.fromEntries(FIELDS.map(k => [k, x[k].trim()])), companions: list(x.companions),
-      schedule: x.sched.map(({ date, place, detail }) => ({ date: date.trim(), place: place.trim(), detail: detail.trim() })), expenses: x.exps.map(fromRow).filter(e => all || e.amount !== ''), attachments: x.attachments, transport: x.transport };
+      schedule: x.sched.map(({ date, place, detail, est }) => ({ date: date.trim(), place: place.trim(), detail: detail.trim(), ...(est && { est }) })), expenses: x.exps.map(fromRow).filter(e => all || e.amount !== ''), attachments: x.attachments, transport: x.transport };
   }
   /** 쓰던 보고서 저장. 자동 작성 전(한 줄 칸만 보임)은 저장 안 함 — 다시 열 때 빈 보고서가 '작성하던 것'으로 펼쳐짐 */
   const keep = () => { if (cur.current && !view.isPre()) rpc('/api/report/keep', { id: cur.current.id, data: data(true) }).catch(() => {}); };
@@ -99,7 +99,7 @@ export function useReport() {
       const foreign = g.currency && g.currency !== 'KRW', odd = g.refund ? '(취소·환불)' : foreign ? `(${g.currency} ${g.amount} — 원화로)` : '';   // 외화·취소는 금액을 비워 사람이 넣게
       const noAmt = !!odd || blank(g.amount) || isNaN(Number(g.amount)), people = item === 'meal' ? g.people || guessPeople(g.amount, g.memo || '') : 0; if (!g.item || noAmt) bad.push(k);
       const memo = [g.date && g.date.slice(5).split('-').map(Number).join('/'), g.memo || g.vendor, odd].filter(Boolean).join(' ');   // 거래처비고 형식 "10/2 1인 조식"
-      return toRow({ item, amount: noAmt ? '' : g.amount, memo: people ? withPeople(memo, people) : memo, people, proofs: g.proofs, date: g.date, meal: g.meal, kind: g.kind, ai: true });
+      return toRow({ item, amount: noAmt ? '' : g.amount, memo: people ? withPeople(memo, people) : memo, people, proofs: g.proofs, date: g.date, time: g.time, meal: g.meal, kind: g.kind, ai: true });
     });
     exps.replace([...kept, ...rows]); bad.forEach(k => needAt(kept.length + k, 'item', 'amount', 'pay', 'memo', 'people'));
     confirmMeals();
@@ -130,25 +130,41 @@ export function useReport() {
     if (again.length) setStatus(`이미 경비 줄에 붙은 영수증 ${again.length}개는 다시 읽지 않아요.`);
     if (bad.length) setStatus(`${bad.some(b => /\.hei[cf]$/i.test(b)) ? 'HEIC 사진은 받지 않아요. JPG·PNG로 바꿔서 넣어 주세요' : '이미지·PDF만 넣을 수 있어요'} (뺀 파일: ${bad.map(baseName).join(', ')})`);
   }
+  // 출장일시는 사람이 안 고쳤으면 일정의 첫·끝 시각으로 맞춤 (표와 어긋나면 결재에서 걸림)
+  const lastPeriod = useRef(''), periodAuto = () => [cur.current.draft.period, lastPeriod.current].includes(getValues('period'));
+  const setPeriod = p => { lastPeriod.current = p; setValue('period', p); };
+  /** 영수증 읽기. 실패·취소해도 보고서는 쓰도록 null 로 끝남 */
+  const readFiles = files => new Promise(res => runJob(`영수증 ${files.length}개 읽기`, '/api/job/receipts', { paths: files, period: data().period }, r => res(r.rows || []), { onEnd: () => res(null) }));
   async function quick() {
     const { memo, files } = getValues(), { id } = cur.current;
     if (!files.length && !hasProofs() && !confirmNoProof()) return;
-    setBusy(true); setStatus('보고사항 작성 중…');
+    setBusy(true);
+    let got = null, ok = false;
     try {
-      const r = await rpc('/api/report-quick', { id, memo }); if (!is(id)) return;
-      const now = data(true), has = x => Array.isArray(x) ? x.length : !blank(x), mine = ['period', 'destination', 'visit_org', 'companions', 'project', 'category', 'fund', 'purpose'].filter(k => has(now[k]));   // 화면에서 고친 값은 그대로
+      if (files.length) { setStatus('영수증 읽는 중…'); got = await readFiles(files); if (!is(id)) return; }   // 통행료 시각이 일정에 들어가서 영수증이 먼저
+      setStatus('보고사항·일정 작성 중…');
+      const tolls = [...getValues('exps'), ...(got || [])].filter(r => r.kind === '통행료' && r.date && r.time).map(({ date, time }) => ({ date, time }));
+      const r = await rpc('/api/report-quick', { id, memo, period: periodAuto() ? '' : data().period, tolls }); if (!is(id)) return;
+      const now = data(true), auto = periodAuto(), has = x => Array.isArray(x) ? x.length : !blank(x), mine = ['period', 'destination', 'visit_org', 'companions', 'project', 'category', 'fund', 'purpose'].filter(k => has(now[k]) && !(k === 'period' && auto) && !(k === 'visit_org' && now[k] === cur.current.draft[k]));   // 화면에서 고친 값은 그대로
       fill({ ...r.data, ...Object.fromEntries(mine.map(k => [k, now[k]])), report: r.data.report || now.report, schedule: r.data.schedule?.length ? r.data.schedule : now.schedule, expenses: now.expenses.some(e => e.amount !== '' || e.proofs.length) ? now.expenses : r.data.expenses, attachments: now.attachments });
+      if (auto) setPeriod(r.data.period); ok = true;
       view.reveal();
       const how = (r.source === 'template' ? '템플릿으로 작성' : `${r.source}로 작성`) + (r.note ? ` · ${r.note}` : '');
-      if (!files.length) { setStatus(how + ' · 영수증 없이 작성 · 확인 후 [그룹웨어에 정산 입력하기]'); return maybeFuel(); }
-      setStatus(how + ' · 영수증 읽는 중…');
-      runJob(`영수증 ${files.length}개 읽기`, '/api/job/receipts', { paths: files, period: data().period }, res => {
-        if (!is(id)) return;
-        applyReceipts(res.rows || []); setValue('files', []); keep();   // 읽는 동안 다른 메뉴로 갔어도 남게
-        setStatus(how + ` · 영수증 ${files.length}개 반영 · 확인 후 [그룹웨어에 입력하기]`);
-        maybeFuel();
-      });
-    } catch (e) { setStatus(e.message); } finally { setBusy(false); }
+      setStatus(how + (got ? ` · 영수증 ${files.length}개 반영` : files.length ? ' · 영수증은 못 읽었어요. [자동 작성]을 다시 누르면 또 읽어요' : ' · 영수증 없이 작성') + (r.data.schedule?.some(s => s.est) ? ' · 일정의 추정 시각만 훑어보고' : ' · 확인 후') + ' [그룹웨어에 정산 입력하기]');
+      if (r.plan) fixTimes(id, r.plan);
+    } catch (e) { setStatus(e.message); } finally {
+      setBusy(false);
+      if (is(id)) { if (got) { applyReceipts(got); setValue('files', []); keep(); } if (ok) maybeFuel(); }   // 읽는 동안 다른 메뉴로 갔어도 남게
+    }
+  }
+  /** 이동 소요시간을 지도에서 찾아 도착 시각을 고침 (뒤에서 조용히). 그사이 사람이 일정을 고쳤으면 그대로 둠 */
+  async function fixTimes(id, plan) {
+    const before = JSON.stringify(data(true).schedule);
+    const r = await rpc('/api/report-times', { id, plan }).catch(() => null);
+    if (!r || !is(id) || JSON.stringify(data(true).schedule) !== before) return;
+    const auto = periodAuto();
+    sched.replace(r.schedule.map(s => ({ ...s, est: !!s.est }))); if (auto) setPeriod(r.period);
+    keep();
   }
   const start = () => { view.reveal(); maybeFuel(); };
   return { form, v, exps, sched, ...fields, needCls: fields.need, view, doc, open, status, err, setErr, busy, reading, mode: v.transport?.mode, data, fill, restart, start, quick, sync, setFiles, addFiles, patch, needAt, addProofs, fillMemo, confirmMeals, lookupFuel };

@@ -29,8 +29,8 @@ app.whenReady().then(async () => {
     const env = { dev: false, cfg: { baseUrl: url }, ui: {}, log() {}, gwWindow: () => gw };
 
     await login('개발 2팀');
-    assert.deepEqual(await runner.runReviewList(env), { allowed: false, rows: [] }, '회계팀이 아니면 목록을 안 읽음');
-    assert.equal((await runner.runReviewList({ ...env, dev: true })).rows.length, 3, '개발 실행은 부서 상관없이');
+    assert.deepEqual(await runner.runReviewList(env), { allowed: false, team: false, rows: [] }, '회계팀이 아니면 목록을 안 읽음');
+    const dev = await runner.runReviewList({ ...env, dev: true }); assert.deepEqual([dev.rows.length, dev.team], [3, false], '개발 실행은 부서 상관없이 보이지만 회계팀은 아님');
     await login('회계팀');
     assert.deepEqual((await runner.runReviewList(env)).rows.map(r => [r.docId, r.formId, r.form]), [['1', '7', '지출결의서'], ['2', '7', '지출결의서'], ['3', '7', '출장보고서 및 경비정산 지출결의서']]);
     console.log('E2E 회계팀 판별·미결 목록 OK');
@@ -66,8 +66,8 @@ app.whenReady().then(async () => {
     for (const k of Object.keys(reviews)) delete reviews[k];
 
     // 실제 화면에 붙이기: main.js 대신 필요한 요청만 답함
-    let win, job = null, seq = 0, rules = Review.DEFAULT_RULES;
-    const view = createReviewView({ getWin: () => win, partition, onChanged: c => win.webContents.send('review-changed', Boolean(c)) });
+    let alerts = 0, win, job = null, seq = 0, rules = Review.DEFAULT_RULES;
+    const view = createReviewView({ getWin: () => win, partition, onChanged: c => win.webContents.send('review-changed', Boolean(c)), onLogout: () => win.webContents.send('review-logout'), onAlert: () => alerts++ });
     const routes = {
       '/api/meta': () => ({ version: 't', dev: false, configured: true, items: {}, providers: {}, purchase: { purposes: [], projects: [] }, visitor: { areas: [], shoots: [], lines: [] }, config: { name: '홍길동', budgetDept: 'x', budgetDepts: ['x'], hasCar: false, rates: {} } }),
       '/api/gw/status': () => ({ loggedIn: true }),
@@ -193,6 +193,22 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('nav [data-tab=review]').click()`);
     await until('돌아오면 다시 보임', () => view.isVisible());
     console.log('E2E 문서 내장·자리·가림 OK');
+
+    // 오래 안 써서 그룹웨어가 로그아웃: 앱이 알아채고, [다시 로그인]을 눌러야 이어짐
+    const g = new Amaranth({ win: gw, baseUrl: url, ui: {}, log() {} }), behind = () => gw.webContents.executeJavaScript(`document.querySelector('#behind')?.value`);
+    routes['/api/gw/status'] = async () => ({ loggedIn: !(await g.loginNeeded()) || await g.autoLogin('tester', 'pw1234') });
+    await open(2); await gw.webContents.executeJavaScript('autoLogout()'); assert.equal(await g.loginNeeded(), true, '자동 로그아웃 창을 로그인된 화면으로 보지 않음');
+    await doc('autoLogout()');
+    await until('문서가 닫히고 다시 로그인 버튼', async () => !view.current() && (await js(`!!document.querySelector('#rvLogin') && document.querySelector('#gwPill').classList.contains('bad')`)));
+    if (process.env.E2E_SHOT) fs.writeFileSync(path.join(process.env.E2E_SHOT, 'review-logout.png'), (await win.webContents.capturePage()).toPNG());
+    await new Promise(r => setTimeout(r, 1500)); assert.equal(await g.isLoginPage(), true, '누르기 전에는 로그인하지 않음');
+    await js(`document.querySelector('#rvLogin').click()`);
+    await until('보던 문서가 다시 열림', async () => !!view.current() && (await doc('document.body.innerText')).includes('결재 문서 2') && view.isVisible(), 30000);
+    assert.equal(await js(`!!document.querySelector('#rvLogin')`), false); assert.equal(await behind(), '', '뒤 화면의 칸에는 아무것도 안 씀');
+    await gw.webContents.executeJavaScript(`autoLogout('other')`); assert.equal(await g.autoLogin('tester', 'pw1234'), true, '창에 다른 아이디가 고정돼 있으면 처음부터 로그인');
+    routes['/api/gw/status'] = () => ({ loggedIn: true });
+    await gw.webContents.executeJavaScript(`fetch('/event/event02A12', { method: 'POST' }).catch(() => {})`); await until('그룹웨어에 온 알림을 알아챔', () => alerts === 1);
+    console.log('E2E 자동 로그아웃 뒤 다시 로그인 OK');
 
     await doc(`document.querySelector('#ok').click()`);   // 승인 → 문서 창이 스스로 닫힘
     await until('승인한 문서가 빠짐', () => js(`document.querySelectorAll('.rv-it').length === 2`));

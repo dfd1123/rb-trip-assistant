@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigationType } from 'react-router';
 import { rpc, getMeta, useMeta } from '../lib/api';
-import { watchJob, jobState, isBusy, jobUi, BACKGROUND } from '../lib/job';
+import { watchJob, jobState, isBusy, isReviewing, jobUi, BACKGROUND } from '../lib/job';
 import { DialogHost, dialogs } from '../lib/dialog';
 import { ui, act } from '../lib/ui';
 import { currentTab, goTab, useTab } from '../lib/router';
@@ -59,7 +59,7 @@ async function start() {
   const { config, configured } = getMeta();
   checkGw();
   const cur = await jobState();   // 새로고침 전 작업이 남아 있으면 이어서 보여 줌
-  if (isBusy(cur)) watchJob(cur.title || '진행 중인 작업', cur.kind === 'fare' ? r => act('apply.fare', r) : cur.kind === 'apply' || cur.kind === 'report' ? () => act('trips.load') : null, BACKGROUND.includes(cur.kind) ? { quiet: true, dim: false, lock: false } : {});
+  if (isBusy(cur) && !isReviewing(cur)) watchJob(cur.title || '진행 중인 작업', cur.kind === 'fare' ? r => act('apply.fare', r) : cur.kind === 'apply' || cur.kind === 'report' ? () => act('trips.load') : null, BACKGROUND.includes(cur.kind) ? { quiet: true, dim: false, lock: false } : {});
   if (!configured || !config.name) { goTab('settings'); setTimeout(() => act('settings.msg', '처음이면 그룹웨어에 로그인해 주세요. 이름·예산 부서는 자동으로 채워져요. 기본 출발지가 다르면 고쳐서 저장하세요.')); }
 }
 

@@ -3,13 +3,14 @@
 // iframe 이 아닌 이유: 앱 화면과 그룹웨어는 로그인 세션(partition)이 달라 iframe 안은 로그아웃 상태다.
 const { WebContentsView, session, shell } = require('electron');
 
-/** @param onChanged 문서를 처리했을 수 있을 때 (목록을 다시 읽어 확인). 문서 화면이 닫혔으면 true */
-function createReviewView({ getWin, partition, icon, onChanged }) {
+/** onChanged(닫혔는지): 문서를 처리했을 수 있음 · onLogout: 오래 안 써서 그룹웨어가 로그아웃함 · onAlert: 새 알림이 왔을 수 있음 */
+function createReviewView({ getWin, partition, icon, onChanged, onLogout, onAlert = () => {} }) {
   let view = null, owner = null, visible = false;
 
   // 결재 처리(승인·반려·접수) 요청이 끝난 때. 결과는 목록으로 확인하니 실패한 요청이어도 상관없음
-  session.fromPartition(partition).webRequest.onCompleted({ urls: ['*://*/eap/eap110A01*', '*://*/eap/eap110A08*', '*://*/eap/eap110A21*', '*://*/gw/api/gw026A01*', '*://*/gw/api/gw026A02*'] },   // 뒤 둘은 댓글 쓰기·지우기
-    d => { if (view && !view.webContents.isDestroyed() && d.webContentsId === view.webContents.id) onChanged(); });
+  session.fromPartition(partition).webRequest.onCompleted({ urls: ['*://*/eap/eap110A01*', '*://*/eap/eap110A08*', '*://*/eap/eap110A21*', '*://*/gw/api/gw026A01*', '*://*/gw/api/gw026A02*',   // 이 둘은 댓글 쓰기·지우기
+    '*://*/event/event02A12*'] },   // 알림 수. 그룹웨어 화면이 실시간 알림을 받을 때마다 다시 물음 (세션에 onCompleted 는 하나만 걸 수 있어 여기서 같이 봄)
+    d => { if (d.url.includes('event02A12')) return onAlert(); if (view && !view.webContents.isDestroyed() && d.webContentsId === view.webContents.id) onChanged(); });
 
   function close() {
     const v = view, w = owner; view = owner = null; visible = false;
@@ -29,6 +30,10 @@ function createReviewView({ getWin, partition, icon, onChanged }) {
     const wc = v.webContents;
     // 문서 안 댓글은 오른쪽 리포트에서 보여 주므로 숨김. 댓글 등록이 막혀 사람이 직접 해야 할 때만 다시 보임
     wc.on('dom-ready', () => wc.insertCSS('html:not([data-rv-comments]) .commentBox{display:none!important}').catch(() => { /* 닫힘 */ }));
+    wc.on('dom-ready', () => wc.executeJavaScript(`new Promise(done => {
+      const out = () => (/login/i.test(location.href) || document.querySelector('.loginForm')) && (mo.disconnect(), done());
+      const mo = new MutationObserver(out); mo.observe(document, { childList: true, subtree: true }); out();
+    })`).then(() => { if (view === v) { close(); onLogout(); } }).catch(() => { /* 다른 화면으로 넘어가거나 닫힘 */ }));
     let loads = 0;
     wc.on('did-finish-load', () => { if (view === v && ++loads > 1) onChanged(); });   // 처리 뒤 그룹웨어가 스스로 새로고침
     wc.on('destroyed', () => { if (view === v) { close(); onChanged(true); } });            // 처리 뒤 그룹웨어가 창을 닫음
@@ -37,7 +42,7 @@ function createReviewView({ getWin, partition, icon, onChanged }) {
       if (u && !/^(about:|blob:)/.test(u) && !sameSite(u)) { if (/^https?:/.test(u)) shell.openExternal(u); return { action: 'deny' }; }
       return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 1000, icon, autoHideMenuBar: true } };
     });
-    wc.loadURL(url).catch(() => { /* 로그인 화면으로 넘어가는 등 — 화면에 그대로 보임 */ });
+    wc.loadURL(url).catch(() => { /* 못 열면 화면에 그대로 보임 */ });
   }
 
   /** b: 앱 화면(CSS px) 좌표 {x, y, width, height} 또는 null(숨김) */

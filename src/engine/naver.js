@@ -4,7 +4,7 @@
 // 화면 구조가 바뀔 수 있어서 자동으로 읽은 값은 항상 확인받고, 못 읽으면 사용자가 그 창에서 직접 검색하게 한다.
 
 const { Page, sleep } = require('./driver');
-const { parseCarText, parseTransitText, roundTrip } = require('./rules');
+const { parseCarText, parseTransitText, parseMinutes, roundTrip } = require('./rules');
 
 const URL = mode => `https://map.naver.com/p/directions/-/-/-/${mode === 'car' ? 'car' : 'transit'}`;
 // 도착지 좌표(지역 검색)를 길찾기 주소에 바로 넣는다 → 도착지 글자 입력·자동완성 클릭이 없어진다. 출발지(번지 주소)는 지역 검색에 안 나와 글자로 입력
@@ -44,6 +44,8 @@ async function trySearch(p, origin, dest, out = {}, { ui, debugDir, only = [0, 1
       const readHits = () => p.eval(() => { const li = all('.list_place .item_place').filter(e => vis(e) && e.querySelector('[id^=instant-search-item]')); return li.map((e, i) => ({ i, text: e.innerText })); })
         .then(items => items.map(h => ({ ...h, place: parsePlace(h.text) || parseAddr(h.text, value) })).filter(h => h.place));
       let hits = await readHits();
+      // 화면이 덜 준비됐거나 느리면 자동완성이 늦거나 안 뜬다 → 조금 더 기다리고, 그래도 없으면 한 번 다시 친다
+      for (let i = 0; !hits.length && i < 8; i++) { if (i === 4) { await p.clickWhere(idx => all('input.input_search, input[id^=input_search]').filter(vis)[idx], k); await p.selectAll(); await p.type(value); } await sleep(700); hits = await readHits(); }
       // 자동완성에 장소·주소가 없으면 못 찾은 것. (예전엔 ↓+Enter 로 아무거나 골랐는데, 최근 경로가 잡혀 엉뚱한 곳으로 길찾기함)
       if (!hits.length) { out.failed = k; await dump(p, debugDir, k === 0 ? 'no-place-origin' : 'no-place'); return false; }
       // 출발지는 첫 항목. 도착지는 이름이 딱 맞는 것 → 하나뿐이면 그것 → 여럿이면 사람이 고름 (예: 삼성전자 구미 1사업장 / 2사업장)
@@ -242,4 +244,20 @@ async function lookupFare({ makeWindow, mode, origin, dest, shotPath, ui, log, d
   }
 }
 
-module.exports = { lookupFare, parsePlace, directionsUrl, KM_PER_L, CAR_FUELS, CAR_TYPES, carBasis };
+/** 두 곳 사이 소요시간(분). 일정표의 도착 시각용이라 사람에게 묻지 않고, 못 찾으면 null */
+async function lookupMinutes({ makeWindow, mode, from, to, places = null, debugDir }) {
+  const geo = async x => x.geo || (places ? ((await places(x.search).catch(() => null)) || [])[0] || null : null);
+  const [a, b] = await Promise.all([geo(from), geo(to)]), win = makeWindow(), p = new Page(win);
+  try {
+    await p.goto(directionsUrl(mode, a, b)); await sleep(2500);
+    const only = [a ? -1 : 0, b ? -1 : 1].filter(k => k >= 0);
+    if (only.length && !(await trySearch(p, a ? a.name : from.search, b ? b.name : to.search, {}, { debugDir, only }))) return null;
+    const found = await p.waitFor(re => new RegExp(re).test(document.body.innerText), [mode === 'transit' ? '상세보기' : '연료비'], { timeout: 15000 });
+    const n = found ? parseMinutes(await p.allText(), mode) : null;
+    if (!n) await dump(p, debugDir, 'minutes');
+    return n;
+  } catch (e) { return null; }
+  finally { if (!win.isDestroyed()) win.close(); }
+}
+
+module.exports = { lookupMinutes, lookupFare, parsePlace, directionsUrl, KM_PER_L, CAR_FUELS, CAR_TYPES, carBasis };

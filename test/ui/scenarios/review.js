@@ -8,7 +8,7 @@ const reviews = {}, comments = { 101: [{ name: '이회계', dept: '회계팀', a
 let allowed = true, list = rows;
 module.exports = {
   jobs: { 'review-list': () => ({ allowed, rows: allowed ? list : [] }), 'review-run': { running: true } },
-  api: { '/api/review/data': () => ({ reviews, rules: '기준 글', ai: '가짜 AI' }), '/api/review/comments': b => { if (b.docId === '103') throw new Error('시험 오류'); return { list: comments[b.docId] || [] }; },
+  api: { '/api/review/refresh': () => ({ allowed, rows: allowed ? list : [] }), '/api/review/data': () => ({ reviews, rules: '기준 글', ai: '가짜 AI' }), '/api/review/comments': b => { if (b.docId === '103') throw new Error('시험 오류'); return { list: comments[b.docId] || [] }; },
     '/api/review/comment': b => { const l = comments[b.docId]; l.push({ name: '나회계', dept: '회계팀', at: '12.18 10:00', text: b.parts.map(p => p.empName ? '@' + p.empName : p).join(''), parts: b.parts.map(p => p.empName || p) }); return { list: l }; },
     '/api/review/people': b => ({ list: ['1', '2'].map(n => ({ empName: '김기안', empSeq: n, dept: `시험${n}팀`, q: b.q })) }), '/api/review/rules': b => ({ rules: b.rules }), '/api/review/open': () => ({}) },
   run: async t => {
@@ -38,6 +38,13 @@ module.exports = {
     await icon(false); await t.click('#rvReload'); await t.snap('목록 다시 읽는 중: 작업 창은 안 뜸'); await icon(true);
     t.jobs['review-list'] = read; await t.reload(); await t.snap('읽는 중에 화면 새로고침: 작업 창은 안 뜸');
     t.job().state = 'done'; await new Promise(r => setTimeout(r, 2500)); await t.settle(); await icon(false);
+    delete reviews['102']; await t.click('#rvReload'); await t.settle();
+    const run = t.job().id; if (t.job().kind !== 'review-run') throw new Error('새 문서를 검토하지 않음');
+    t.job().reviewing = { left: ['102'], total: 3 }; await t.reload(); await t.click('nav [data-tab=review]'); await t.snap('검토 중에 화면 새로고침: 이어서 보임');
+    if (t.job().id !== run) throw new Error('새로고침이 돌던 검토를 끊음');
+    reviews['102'] = ok('pass'); t.job().state = 'done'; await new Promise(r => setTimeout(r, 1000)); await t.settle(); await t.snap('이어 보던 검토가 끝남');
+    await t.click('nav [data-tab=settings]'); t.emit('review-open', '104'); await t.settle(); await t.snap('새 결재 알림을 누르면 그 문서');
+    t.emit('review-logout'); await t.settle(); await t.snap('자동 로그아웃'); await t.click('#rvLogin'); await t.settle(); await t.snap('다시 로그인하면 그 문서');
     allowed = false; await t.click('#rvReload'); await t.snap('회계팀이 아니면 숨김');
   },
 };

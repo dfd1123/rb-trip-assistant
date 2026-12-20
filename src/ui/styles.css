@@ -78,6 +78,8 @@ table.gw tr.locked{color:var(--muted)} table.gw td.num{text-align:right;white-sp
 table.ed{width:100%;border-collapse:collapse}
 table.ed th{font-weight:500;color:var(--muted);font-size:12px;text-align:left;padding:4px 6px}
 table.ed td{padding:3px 4px;vertical-align:top}
+.when{display:flex;align-items:center;gap:4px} tr.est .when input{color:var(--muted)}
+em.est{flex:none;font-style:normal;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:1px 5px;margin:0 2px}
 .total{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px;margin-top:8px;font-weight:600}
 .ai textarea{min-height:120px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 .steps{margin:0;padding-left:18px;color:var(--muted);font-size:13px}
@@ -384,7 +386,7 @@ body:has(#tab-review:not(.hidden)) main{max-width:none;width:100%;flex:1;min-hei
 .rv-run{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:40px;padding:4px 14px;border-bottom:1px solid var(--line);background:var(--accent-soft);color:var(--accent);font-size:13px} .rv-pane .btn{white-space:nowrap}
 #rvReload{border:0;background:none;color:var(--muted);width:32px;height:32px;margin-right:-8px;padding:0;border-radius:8px;display:grid;place-items:center;cursor:pointer} #rvReload:hover:enabled{background:var(--bg);color:var(--ink)}
 .rv-scroll{flex:1;min-height:0;overflow:auto} .rv-pad{padding:14px}
-#rvHost{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+#rvHost{flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;color:var(--muted)}
 .rv-it{display:block;width:100%;text-align:left;font:inherit;color:inherit;border:0;border-left:3px solid transparent;border-bottom:1px solid var(--line);background:none;padding:10px 12px;cursor:pointer}
 .rv-it:hover{background:var(--bg)} .rv-it[aria-current=true]{background:var(--accent-soft);border-left-color:var(--accent)}
 .rv-it small{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px} .rv-it b{display:block;font-weight:600;line-height:1.4;margin:3px 0}

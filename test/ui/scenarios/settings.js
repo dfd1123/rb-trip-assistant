@@ -3,7 +3,7 @@
 module.exports = {
   config: { hasCar: true, aiBuiltin: false, aiKeySet: true, aiProvider: 'openai', aiModel: 'm1', aiModelFor: 'openai' },
   api: { '/api/ai/test': () => ({ reply: '준비됐어' }), '/api/gw/login': b => b.pw === 'ok' ? { loggedIn: true, note: '알림 글' } : { loggedIn: false, error: '비밀번호가 달라요' }, '/api/gw/logout': () => ({}), '/api/gw/forget': () => ({}) },
-  jobs: { 'gw-profile': {} },
+  jobs: { 'gw-profile': {}, 'gw-list': { rows: [], docs: [] } },
   run: async t => {
     await t.click('nav [data-tab=settings]'); await t.snap('설정 열기');
     await t.set('#s_origin', '새 출발지'); await t.set('#s_dept', '소방 로봇 과제'); await t.click('#btnSave'); await t.snap('내 설정 저장');
@@ -21,5 +21,6 @@ module.exports = {
     await t.click('#btnGwLogout'); await t.snap('로그아웃');
     await t.set('#lg_id', 'hong'); await t.set('#lg_pw', 'x'); await t.click('#lg_ok'); await t.snap('로그인 실패');
     await t.set('#lg_pw', 'ok'); await t.click('#lg_ok'); await t.snap('로그인');
+    await t.click('#btnGwLogout'); await t.click('nav [data-tab=apply]'); await t.click('.trip-view [data-go=trips]'); await t.snap('로그아웃한 채 출장 목록'); await t.set('#lg_id', 'hong'); await t.set('#lg_pw', 'ok'); await t.click('#lg_ok'); await t.snap('로그인하면 보던 목록도 다시 읽음');
   },
 };

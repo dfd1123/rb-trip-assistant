@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { rpc, getMeta, refreshMeta, saveConfig, setGw } from '../lib/api';
-import { jobUi, runJob, whenJobIdle, alertErr } from '../lib/job';
+import { jobUi, runJob, whenGwFree, alertErr } from '../lib/job';
 import { dialogs, openDialog, Modal } from '../lib/dialog';
 import { ui, act } from '../lib/ui';
 import { currentTab } from '../lib/router';
@@ -29,26 +29,30 @@ export async function checkGw(openIfNeeded = true) {
   if (!st.loggedIn && openIfNeeded) openLogin(st.failed ? '저장된 계정으로 로그인하지 못했어요. 비밀번호가 바뀌었다면 다시 입력해 주세요.' : '');
   return st;
 }
-function setLogin(ok) { ui.set({ gw: ok ? 'ok' : 'bad' }); if (ok) afterLogin(); }
+function setLogin(ok, again) { ui.set({ gw: ok ? 'ok' : 'bad' }); if (ok) afterLogin(again); }
 
-let firstLoginDone = false;
-/** 로그인되면 한 번: 내 정보가 비었거나 다른 계정 것이면 불러오고, 자차를 안 물어봤으면 묻고, 결재 검토 목록을 읽음 */
-async function afterLogin() {
+let firstLoginDone = false, loginNo = 0;   // loginNo: 로그아웃하면 하던 afterLogin 을 그만둠
+/** 로그인되면 한 번만. again: 방금 로그인함 → 보고 있는 목록도 다시 읽음 */
+async function afterLogin(again) {
   if (firstLoginDone) return;
   firstLoginDone = true;
-  await whenJobIdle();
+  const no = ++loginNo;
+  await whenGwFree(); if (no !== loginNo) return;
   const c = (await refreshMeta()).config, who = c.lastLoginId || c.gwId, other = !!(who && c.profileOf && who.toLowerCase() !== String(c.profileOf).toLowerCase());
   if (!c.name || !c.budgetDept || other) await new Promise(done => runJob('내 정보 불러오기', '/api/job/gw-profile', { force: other }, async () => { await refreshMeta(); act('settings.render'); }, { quiet: true, onEnd: done }));
+  if (no !== loginNo) return;
   if (getMeta().config.hasCar == null) openDialog(CarDialog);
-  await whenJobIdle(); act('review.load');
+  if (again && currentTab() !== 'review') { await whenGwFree(); if (no !== loginNo) return; act('refresh.' + currentTab()); }   // 내 정보 다음에 — 같이 시작하면 하나가 건너뛰어짐
+  await whenGwFree(); if (no === loginNo) act('review.load');
 }
 
 export const directLogin = () => runJob('로그인 확인', '/api/job/login', {}, () => checkGw(false));
 export function openLogin(msg = '') { if (!loginShown()) openDialog(LoginDialog, { msg }); }
 export async function logout() {
   if (!confirm('그룹웨어에서 로그아웃할까요?\n\n로그인 정보와 저장된 비밀번호, 내 정보(이름·예산 부서)가 지워져요. 다시 로그인하면 그룹웨어에서 새로 받아와요.')) return;
-  try { await rpc('/api/gw/logout'); } catch (e) { return alertErr(e.message); }
-  setGw(null); await refreshMeta(); setLogin(false); act('review.reset');
+  loginNo++; act('review.reset');   // 먼저 비움: 멈춘 AI 검토·하던 불러오기가 로그아웃 도중 다시 시작하지 않게
+  try { await rpc('/api/gw/logout'); } catch (e) { act('review.load'); return alertErr(e.message); }
+  setGw(null); await refreshMeta(); setLogin(false);
   firstLoginDone = false;
   act('settings.render', '로그아웃했어요');
   openLogin('로그아웃했어요. 다시 로그인해 주세요.');
@@ -62,9 +66,8 @@ function LoginDialog({ msg, close }) {
     try {
       const r = await rpc('/api/gw/login', v);
       if (!r.loggedIn) return setErr(r.error);
-      close(); firstLoginDone = false; act('review.reset'); setLogin(true);   // 다른 계정일 수 있어 내 정보 확인을 다시
+      close(); firstLoginDone = false; act('review.reset'); setLogin(true, true);   // 다른 계정일 수 있어 내 정보 확인을 다시
       await refreshMeta(); if (r.note) alertErr(r.note);
-      if (currentTab() === 'trips') act('trips.check');
     } catch (e) { setErr(e.message); }
   };
   return <div id="loginModal" className="on" role="dialog" aria-modal="true"><form className="box" id="loginForm" autoComplete="off" onSubmit={handleSubmit(submit)}>

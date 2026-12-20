@@ -358,10 +358,10 @@ async function draftApply(ai, memo, { places = [], today = new Date() } = {}) {
   return R.extractYaml(await complete(ai, prompt));
 }
 
-/** 보고서 초안 + 메모 → 보고서 YAML */
-async function draftReport(ai, draft, memo) {
+/** 보고서 초안 + 메모 → 보고서 YAML. timed: 일정을 날짜별 문장 대신 방문 목록(visits)으로 받음 */
+async function draftReport(ai, draft, memo, { timed = false } = {}) {
   const { expenses, attachments, trip_id, ...rest } = draft;
-  return R.extractYaml(await complete(ai, R.reportPrompt(rest) + memo));
+  return R.extractYaml(await complete(ai, (timed ? require('./schedule').reportAiPrompt(rest) : R.reportPrompt(rest)) + memo));
 }
 
 // jfif: 윈도우 크롬·엣지가 JPEG 를 저장하는 확장자
