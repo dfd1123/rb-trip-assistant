@@ -98,7 +98,8 @@ export function listenReview() {
     rv.set(s => ({ running: [...s.running.filter(x => x !== docId), ...(state === 'run' ? [docId] : [])], job: s.job && (state === 'done' || state === 'error') ? { ...s.job, done: s.job.done + 1 } : s.job }));
   });
 }
-export const saveRules = async rules => patchData({ rules: (await rpc('/api/review/rules', { rules })).rules });
+/** 기준이 바뀌면 예전 판정은 빠져서 오고, 빠진 문서는 바로 다시 검토 */
+export async function saveRules(rules) { await rpc('/api/review/rules', { rules }); await queryClient.fetchQuery({ ...DATA, staleTime: 0 }); autoReview(); }
 
 /* ---------- 댓글 ---------- */
 export const commentsQuery = docId => ({ queryKey: ['review', 'comments', docId], queryFn: async () => (await rpc('/api/review/comments', { docId })).list, enabled: !!docId, staleTime: 0, gcTime: 0 });

@@ -1361,6 +1361,34 @@ test('결재 검토 판정: 품의 초과와 식대 한도', () => {
   assert.equal(RV.finalize(ans({ meals: [{ meal: '중식', amount: 30000, people: 1 }] }), ctx({ rates: { lunch: '' } })).verdict, 'pass', '한도가 비면 안 봄');
 });
 
+test('결재 검토 판정: 실제 결제액이 더 커도 품의한 만큼만 청구했으면 정상 (달러 청구서 포함)', () => {
+  const v = (amt, cur, o = {}, a = {}) => RV.finalize(ans({ amount: 50000, approved_amount: 50000, evidence: [{ id: 1, count: true, level: 'pass' }], ...a }), ctx({ text: '금회집행액 50,000', refs: [{ text: '품의금액 50,000' }], evidence: [ev(1, amt, { currency: cur })], usd: 1400, ...o })).verdict;
+  assert.equal(v(110000, 'KRW'), 'pass');
+  assert.equal(v(110, 'USD'), 'pass');
+  assert.equal(v(110, 'USD', { usd: null }), 'warning', '환율을 모르면 확인 필요');
+  assert.equal(v(36, 'USD'), 'warning', '환율 차이로 뒤집힐 수 있으면 확인 필요');
+  assert.equal(v(110000, 'KRW', { refs: [] }), 'warning', '품의 금액을 모름');
+  assert.equal(v(110000, 'KRW', {}, { approved_amount: 40000 }), 'warning', '품의보다 많이 집행');
+  assert.equal(v(40000, 'KRW'), 'critical', '증빙이 모자람');
+  const say = { title: '금액 불일치', level: 'fail', detail: '$110 와 50,000원이 다름', amount_only: true }, other = { title: '거래처', level: 'warn', detail: '거래처가 다름', amount_only: false };
+  const full = (amt, checks, o = {}) => RV.finalize(ans({ amount: 50000, approved_amount: 50000, evidence: [{ id: 1, count: true, level: 'warn', note: '금액이 다름', amount_only: true }], checks, summary: '금액이 일치하지 않아 확인 필요', request: [{ text: '금액 차이를 확인해 주세요.', amount_only: true }, { text: '거래처를 확인해 주세요.', amount_only: false }] }), ctx({ text: '금회집행액 50,000', refs: [{ text: '품의금액 50,000' }], evidence: [ev(1, amt, { currency: 'USD' })], usd: 1400, ...o }));
+  const ok = full(110, [say]); assert.equal(ok.verdict, 'pass', 'AI 가 금액 차이를 또 지적해도'); assert.equal(ok.request, ''); assert.doesNotMatch(ok.summary, /일치하지/); assert.ok(!ok.checks.some(c => c.title === '금액 불일치'));
+  const mix = full(110, [say, other]); assert.equal(mix.verdict, 'warning', '다른 지적은 남음'); assert.equal(mix.request, '거래처를 확인해 주세요.'); assert.equal(mix.summary, '거래처가 다름');
+  assert.equal(full(110, [say], { usd: null }).verdict, 'critical', '계산으로 확인하지 못했으면 AI 지적을 버리지 않음');
+  assert.equal(v(null, 'KRW'), 'warning'); assert.equal(v(110000, 'KRW', { unread: [{ name: 'a', why: 'b' }] }), 'warning');
+});
+
+test('결재 검토: 검토 기준·식대 한도가 바뀌면 예전 판정을 버림', () => {
+  const fs = require('fs'), os = require('os'), path = require('path'), { Store } = require('../src/engine/store');
+  const a = RV.basisOf('기준', { lunch: 15000 });
+  assert.equal(a, RV.basisOf('기준', { lunch: 15000, fareMargin: 1 }), '검토와 상관없는 설정은 그대로');
+  assert.notEqual(a, RV.basisOf('새 기준', { lunch: 15000 })); assert.notEqual(RV.basisOf('기준', { lunch: 0 }), RV.basisOf('기준', { lunch: '' }));
+  const s = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'ta-rv-')));
+  s.saveReview('1', { basis: a, verdict: 'critical' });
+  assert.equal(s.saveReview('1', { request: '' }).verdict, 'critical'); assert.equal(s.saveReview('1', { basis: a, error: 'x' }).verdict, 'critical');
+  assert.deepEqual(s.saveReview('1', { basis: 'b', error: 'x' }), { basis: 'b', error: 'x' });
+});
+
 test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글 이름', () => {
   assert.equal(RV.mask('카드 1234-5678-9012-3456 / 900101-1234567'), '카드 1234-****-****-3456 / 900101-*******');
   assert.deepEqual([RV.hasNumber('합계 1,230,000원', 1230000), RV.hasNumber('합계 1,230,000원', 230000), RV.hasNumber('11,230,000', 1230000), RV.hasNumber('합계 0원', 0), RV.hasNumber('합계 10원', 0)], [true, false, false, true, false]);

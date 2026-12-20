@@ -31,11 +31,11 @@ function Header() {
   </div></header>;
 }
 
-/** 엔진 코드가 바뀌었는데 작업 중이라 못 읽은 때 (개발 중에만) */
+/** 메인 코드가 바뀌었는데 작업 중이라 아직 옛 코드인 때 (개발 중에만) */
 function DevStale() {
   const [on, setOn] = useState(false);
   useEffect(() => { window.api.onDevStale?.(() => setOn(true)); }, []);
-  return on && <div id="devStale" style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 9999, background: '#f59e0b', color: '#111', fontSize: 13, padding: '6px 12px', textAlign: 'center' }}>엔진 코드가 바뀌었어요. 적용하려면 앱을 다시 켜 주세요 (yarn dev).</div>;
+  return on && <div id="devStale" style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 9999, background: '#f59e0b', color: '#111', fontSize: 13, padding: '6px 12px', textAlign: 'center' }}>코드가 바뀌었어요. 하던 작업이 끝나면 앱을 다시 켜요.</div>;
 }
 
 /** 앱으로 돌아오면: 20분이 지났으면 로그인 확인, 보고 있는 목록은 다시 읽음 */

@@ -372,6 +372,7 @@ async function reportDone(j) {
 // ---------- 결재 검토 (회계팀) ----------
 const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
 const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
+const reviewBasis = cfg => require('./engine/review').basisOf(reviewRules(cfg), cfg.rates);
 async function loadReviewRows(env) {
   const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close();
   const n = R.pendingNotice(seenDocs, r); seenDocs = r.allowed ? new Set(r.rows.map(d => d.docId)) : null;
@@ -422,14 +423,14 @@ async function postReviewComment(docId, body) {
 }
 function startReview(body) {
   needReview();
-  const cfg = store.config(), ai = aiSettings(cfg);
+  const cfg = store.config(), ai = aiSettings(cfg), basis = reviewBasis(cfg);
   if (!ai) throw new Error(needAi(cfg, 'AI 검토는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
   const ids = new Set((body.ids || []).map(String)), docs = reviewRows.filter(r => r.review && ids.has(r.docId));
   if (!docs.length) throw new Error('검토할 문서가 없어요.');
   const send = d => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-progress', d); };
-  return startJob('review-run', env => { const now = reviewing = { left: docs.map(d => d.docId), total: docs.length }; return runner.runReviewDocs(env, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
-    if (state === 'done') review = store.saveReview(docId, { ...review, error: '', reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label });
-    if (state === 'error') review = store.saveReview(docId, { error });
+  return startJob('review-run', env => { const now = reviewing = { left: docs.map(d => d.docId), total: docs.length }; return runner.runReviewDocs({ ...env, fxKey: fxKey() }, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
+    if (state === 'done') review = store.saveReview(docId, { ...review, basis, error: '', reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label });
+    if (state === 'error') review = store.saveReview(docId, { basis, error });
     if (state !== 'run') now.left = now.left.filter(x => x !== docId);
     send({ docId, state, review });
   } }); }, body.title);
@@ -684,9 +685,9 @@ function watchForDev() {
   const started = Date.now();
   let pending = false;
   const changedSinceStart = file => { try { return fs.statSync(file).mtimeMs > started; } catch (e) { return false; } };
-  // 엔진: 앱을 다시 켜지 않고 모듈만 다시 읽는다 (작업 중이면 끝난 뒤 조용히). main/preload/updater: 한가하면 바로 다시 켜고, 작업 중이면 띠만 띄움
+  // 둘 다 작업 중이면 끝날 때까지 기다림. 그냥 넘어가면 옛 코드로 계속 돎
   const reload = () => { if (jobBusy()) { if (!pending) { pending = true; console.log('[dev] 작업 중 — 끝나면 엔진 다시 읽음'); } return setTimeout(reload, 1000); } pending = false; try { reloadEngine(); } catch (e) { console.error('[dev] 엔진 다시 읽기 실패:', e.message); } };
-  const restart = () => { if (jobBusy()) { console.log('[dev] main 코드가 바뀌었어요 — 작업 중이라 띠만 띄움'); if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('dev-stale'); return; } app.relaunch(); app.exit(0); };
+  const restart = () => { if (jobBusy()) { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('dev-stale'); return setTimeout(restart, 1000); } app.relaunch(); app.exit(0); };
   const watch = (target, recursive, action, only = () => true) => {
     let timer = null;   // 감시마다 따로: 같이 쓰면 main 직후 engine 이 바뀔 때 재시작이 덮여 사라짐
     try {
@@ -872,7 +873,8 @@ async function route(p, body = {}) {
       needReview(); if (jobBusy() && job.kind !== 'review-run') throw new Error('다른 작업이 진행 중이에요.');
       return loadReviewRows(reviewEnv());
     case '/api/job/review-run': return startReview(body);
-    case '/api/review/data': { needReview(); const ai = aiSettings(cfg); return { reviews: store.reviews(), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
+    case '/api/review/data': { needReview(); const ai = aiSettings(cfg); const basis = reviewBasis(cfg);
+      return { reviews: Object.fromEntries(Object.entries(store.reviews()).filter(([, r]) => r.basis === basis)), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
     case '/api/review/rules': needReview(); return { rules: reviewRules(store.saveConfig({ reviewRules: String(body.rules || '').trim().slice(0, 20000) })) };   // 비우면 기본 기준
     case '/api/review/comments': return { list: await reviewComments(body.docId, true) };
     case '/api/review/comment': return postReviewComment(String(body.docId), body.parts);

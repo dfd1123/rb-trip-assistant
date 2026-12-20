@@ -6,11 +6,12 @@ const ok = (verdict, o = {}) => ({ verdict, confidence: .87, summary: `요약 ${
   checks: [{ level: 'fail', title: '금액', detail: '2,000원 차이' }, { level: 'pass', title: '기간', detail: '맞음' }], evidence: [{ name: '영수증.pdf', where: '첨부', kind: '카드', desc: '시험식당 12/10', amount: 10000, currency: 'KRW', counted: true, level: 'pass', note: '' }, { name: 'invoice.pdf', where: '첨부', kind: '해외', desc: 'Cloud', amount: 12.5, currency: 'USD', counted: false, level: 'warn', note: '원화 확인' }], ...o });
 const reviews = {}, comments = { 101: [{ name: '이회계', dept: '회계팀', at: '12.17 10:00', text: 'critical 보완해\n주세요.', parts: ['critical 보완해\n주세요.'] }], 102: [] };
 let allowed = true, list = rows;
+let rules = '기준 글';
 module.exports = {
   jobs: { 'review-list': () => ({ allowed, rows: allowed ? list : [] }), 'review-run': { running: true } },
-  api: { '/api/review/refresh': () => ({ allowed, rows: allowed ? list : [] }), '/api/review/data': () => ({ reviews, rules: '기준 글', ai: '가짜 AI' }), '/api/review/comments': b => { if (b.docId === '103') throw new Error('시험 오류'); return { list: comments[b.docId] || [] }; },
+  api: { '/api/review/refresh': () => ({ allowed, rows: allowed ? list : [] }), '/api/review/data': () => ({ reviews, rules, ai: '가짜 AI' }), '/api/review/comments': b => { if (b.docId === '103') throw new Error('시험 오류'); return { list: comments[b.docId] || [] }; },
     '/api/review/comment': b => { const l = comments[b.docId]; l.push({ name: '나회계', dept: '회계팀', at: '12.18 10:00', text: b.parts.map(p => p.empName ? '@' + p.empName : p).join(''), parts: b.parts.map(p => p.empName || p) }); return { list: l }; },
-    '/api/review/people': b => ({ list: ['1', '2'].map(n => ({ empName: '김기안', empSeq: n, dept: `시험${n}팀`, q: b.q })) }), '/api/review/rules': b => ({ rules: b.rules }), '/api/review/open': () => ({}) },
+    '/api/review/people': b => ({ list: ['1', '2'].map(n => ({ empName: '김기안', empSeq: n, dept: `시험${n}팀`, q: b.q })) }), '/api/review/rules': b => { if (b.rules === '더 엄한 기준') for (const k of Object.keys(reviews)) delete reviews[k]; return { rules: rules = b.rules }; }, '/api/review/open': () => ({}) },
   run: async t => {
     await t.snap('회계팀이면 탭 보임');
     await t.confirms(false); await t.click('nav [data-tab=review]'); await t.snap('AI 로 보내기 거절');
@@ -44,6 +45,8 @@ module.exports = {
     if (t.job().id !== run) throw new Error('새로고침이 돌던 검토를 끊음');
     reviews['102'] = ok('pass'); t.job().state = 'done'; await new Promise(r => setTimeout(r, 1000)); await t.settle(); await t.snap('이어 보던 검토가 끝남');
     await t.click('nav [data-tab=settings]'); t.emit('review-open', '104'); await t.settle(); await t.snap('새 결재 알림을 누르면 그 문서');
+    await t.click('#rvRules'); await t.set('#rvRText', '더 엄한 기준'); t.jobs['review-run'] = { running: true }; await t.click('#rvRSave'); await t.settle(); await t.snap('기준이 바뀌면 전부 새로 검토');
+    if (t.job().kind !== 'review-run' || t.job().state !== 'running') throw new Error('기준이 바뀌었는데 다시 검토하지 않음');
     t.emit('review-logout'); await t.settle(); await t.snap('자동 로그아웃'); await t.click('#rvLogin'); await t.settle(); await t.snap('다시 로그인하면 그 문서');
     allowed = false; await t.click('#rvReload'); await t.snap('회계팀이 아니면 숨김');
   },

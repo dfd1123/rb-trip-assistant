@@ -580,6 +580,7 @@ async function runReviewList(env) {
 
 /** 문서 자료를 모아 되도록 요청 하나로 AI 검토. 한 문서가 실패해도 나머지는 계속 */
 async function runReviewDocs(env, { docs, ai, rules, rates, onDoc }) {
+  let usd; const usdRate = env.fxKey ? () => usd ||= require('./fx').usdRate(env.fxKey, { fetch: env.fetch }).then(r => r.rate) : null;
   const { readDoc, reviewBatch, fitsBatch } = require('./review');
   const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
   if (!R.canReview(await gw.apiMyDept(), env.dev)) throw new Error('회계팀만 쓸 수 있어요.');
@@ -589,7 +590,7 @@ async function runReviewDocs(env, { docs, ai, rules, rates, onDoc }) {
   const end = (docId, r) => { open.delete(docId); if (r.error) failed++; onDoc(r.error ? { docId, state: 'error', error: r.error.message } : { docId, state: 'done', review: r.review }); };
   const flush = async () => {
     const items = batch; batch = []; if (!items.length) return;
-    for (const r of await Promise.race([reviewBatch(ai, items, { rules, rates, log: env.log }), stopped])) { end(r.doc.docId, r); if (r.error && /\(429\)/.test(r.error.message)) quota = r.error; }
+    for (const r of await Promise.race([reviewBatch(ai, items, { rules, rates, usdRate, log: env.log }), stopped])) { end(r.doc.docId, r); if (r.error && /\(429\)/.test(r.error.message)) quota = r.error; }
   };
   try {
     for (const [i, d] of docs.entries()) {
