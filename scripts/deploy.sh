@@ -79,7 +79,17 @@ if gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft -q .isDraft 2>/d
 
 node -e "const f='package.json',j=JSON.parse(require('fs').readFileSync(f,'utf8'));j.version='${VERSION}';require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
 
+# ---------- 지난 배포가 올리다 끊겼으면 빌드는 건너뜀 ----------
+# dist/.built 에 빌드한 버전·커밋. 그 뒤 바뀐 것이 이 버전의 배포 커밋(package.json)뿐일 때만 그 빌드를 그대로 올림
+RESUME=0
+if read -r B_VER B_SHA 2>/dev/null < dist/.built && [ "$B_VER" = "$VERSION" ]; then
+  if [ "$(git rev-parse HEAD)" = "$B_SHA" ] || { [ "$(git rev-parse HEAD~1 2>/dev/null)" = "$B_SHA" ] && [ "$(git log -1 --format=%s)" = "chore: v${VERSION} 배포" ] && [ "$(git diff --name-only HEAD~1 HEAD)" = package.json ]; }; then
+    RESUME=1; echo "▶ 지난번에 만든 v${VERSION} 빌드가 그대로 있어요. 다시 빌드하지 않고 못 올린 파일만 올려요."
+  fi
+fi
+
 # ---------- 빌드 ----------
+if [ $RESUME = 0 ]; then
 rm -rf dist
 trap 'rm -f "$APP_DIR/src/engine/builtin-key.json"; rm -f "$APP_DIR/app/main.js"' EXIT   # 실패해도 키 파일·키 박힌 번들은 안 남김. 화면(app/renderer)은 켜져 있는 개발 앱이 쓰므로 둠
 node scripts/write-builtin-key.js
@@ -88,7 +98,12 @@ node scripts/bundle.js   # src/ 를 번들·최소화해 app/ 으로 (키가 min
 [ -s app/main.js ] || { echo "Error: 번들(app/main.js) 생성 실패."; exit 1; }
 if [ $IS_MAC = 1 ]; then
   echo "▶ macOS (arm64·x64, 서명+공증)"
-  npx electron-builder --mac --arm64 --x64 --publish never
+  # 공증은 애플 서버로 앱을 올리는 일이라 인터넷이 끊기면 실패함 → 맥 빌드만 두 번 더
+  for TRY in 1 2 3; do
+    npx electron-builder --mac --arm64 --x64 --publish never && break
+    [ $TRY = 3 ] && { echo "Error: 맥 빌드·공증이 세 번 실패했어요. 위 오류를 확인하세요."; exit 1; }
+    echo "  ⓘ 맥 빌드·공증 실패 (인터넷이 끊겼을 수 있어요) — 30초 뒤 다시 ($TRY/3)"; sleep 30
+  done
 fi
 echo "▶ Windows (x64·arm64)"
 npx electron-builder --win --x64 --arm64 --publish never
@@ -109,6 +124,11 @@ if [ $IS_MAC = 1 ]; then
     spctl -a -t exec "$APP" >/dev/null 2>&1 || { echo "Error: ${APP} 가 공증되지 않았습니다."; exit 1; }
   done
 fi
+git rev-parse HEAD | sed "s/^/${VERSION} /" > dist/.built
+fi   # 빌드 끝
+
+shopt -s nullglob
+FILES=(dist/*.dmg dist/*-mac-*.zip dist/*.exe dist/*.AppImage dist/*.deb dist/*.rpm)
 printf '  %s\n' "${FILES[@]}"
 
 # ---------- 버전 커밋·태그 → Release(설치 파일 + version.json) ----------
@@ -126,18 +146,27 @@ NOTES="$NOTES" node -e "
 echo "▶ Release ${TAG} → ${RELEASE_REPO}"
 # 만들기(Draft) → 파일 올리기 → 공개, 세 단계로. 한 번에 만들면 올리다 끊겼을 때 Draft 로 남아 앱이 새 버전을 못 본다 (version.json 은 공개된 latest 에서만 받음)
 # 파일은 gh 가 아니라 curl 로 올린다: gh release upload 는 100MB 안팎 파일에서 연결도 안 맺고 멈춰 v0.4.4 배포가 두 번 끊겼음 (2026-11-08). curl 은 같은 파일을 6초에 올림
-gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1 || gh release create "$TAG" --repo "$RELEASE_REPO" --title "와니의 결재 도우미 v${VERSION}" --notes "$NOTES" --draft
+if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then gh release edit "$TAG" --repo "$RELEASE_REPO" --notes "$NOTES" >/dev/null   # 이번에 쓴 노트로 (version.json 과 같게)
+else gh release create "$TAG" --repo "$RELEASE_REPO" --title "와니의 결재 도우미 v${VERSION}" --notes "$NOTES" --draft; fi
 REL_ID=$(gh release view "$TAG" --repo "$RELEASE_REPO" --json databaseId -q .databaseId); TOKEN=$(gh auth token)   # releases/tags/{tag} API 는 Draft 를 못 찾아 404 (v0.4.5 배포에서 멈춤)
+# 끊기면 그 파일만 다시 (최대 6번). 내용(sha256)까지 같게 다 올라간 파일은 건너뜀 — 다른 빌드의 같은 이름 파일은 바꿔 올림
+upload() {
+  local f=$1 name want have
+  name=$(basename "$f"); want="sha256:$(shasum -a 256 "$f" | cut -d' ' -f1)"
+  for TRY in 1 2 3 4 5 6; do
+    have=$(gh api "repos/${RELEASE_REPO}/releases/${REL_ID}/assets" --paginate -q ".[]|select(.name==\"${name}\")|[.id,.digest,.state]|@tsv") || { sleep 10; continue; }
+    if [ -n "$have" ]; then
+      if [ "$(echo "$have" | cut -f2,3)" = "$(printf '%s\tuploaded' "$want")" ]; then echo "  ✓ ${name}"; return 0; fi
+      gh api -X DELETE "repos/${RELEASE_REPO}/releases/assets/$(echo "$have" | cut -f1)" >/dev/null || true   # 올리다 만 것은 지우고 다시
+    fi
+    echo "  ↑ ${name}$([ $TRY -gt 1 ] && echo " (다시 $TRY/6)")"
+    curl -sS --fail --http1.1 --max-time 1800 -o /dev/null -X POST -H "Authorization: token ${TOKEN}" -H "Content-Type: application/octet-stream" --data-binary @"$f" \
+      "https://uploads.github.com/repos/${RELEASE_REPO}/releases/${REL_ID}/assets?name=${name}" || sleep 10
+  done
+  [ "$(gh api "repos/${RELEASE_REPO}/releases/${REL_ID}/assets" --paginate -q ".[]|select(.name==\"${name}\" and .state==\"uploaded\")|.digest" 2>/dev/null)" = "$want" ]   # 마지막 시도가 됐는지
+}
 for f in "${FILES[@]}" dist/version.json; do
-  name=$(basename "$f"); size=$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f")
-  have=$(gh api "repos/${RELEASE_REPO}/releases/${REL_ID}/assets" --paginate -q ".[]|select(.name==\"${name}\")|[.id,.size,.state]|@tsv")
-  if [ -n "$have" ]; then
-    if [ "$(echo "$have" | cut -f2)" = "$size" ] && [ "$(echo "$have" | cut -f3)" = uploaded ]; then echo "  ✓ ${name} (이미 올라가 있음)"; continue; fi
-    gh api -X DELETE "repos/${RELEASE_REPO}/releases/assets/$(echo "$have" | cut -f1)" >/dev/null   # 올리다 만 것은 지우고 다시
-  fi
-  echo "  ↑ ${name}"
-  curl -sS --fail --http1.1 --max-time 1800 -o /dev/null -X POST -H "Authorization: token ${TOKEN}" -H "Content-Type: application/octet-stream" --data-binary @"$f" \
-    "https://uploads.github.com/repos/${RELEASE_REPO}/releases/${REL_ID}/assets?name=${name}" || { echo "Error: ${name} 올리다 끊겼어요. yarn deploy 를 다시 하면 올라간 파일은 건너뛰고 이어서 올려요."; exit 1; }
+  upload "$f" || { echo "Error: ${f##*/} 를 여섯 번 다 못 올렸어요. 인터넷을 확인하고 yarn deploy 를 다시 하면 빌드 없이 못 올린 파일만 올려요."; exit 1; }
 done
 gh release edit "$TAG" --repo "$RELEASE_REPO" --draft=false --latest
 [ "$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft -q .isDraft)" = false ] || { echo "Error: ${TAG} 가 아직 Draft 예요. 공개로 바꾸기: gh release edit ${TAG} --draft=false --latest"; exit 1; }

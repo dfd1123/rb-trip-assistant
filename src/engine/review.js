@@ -18,13 +18,14 @@ const DEFAULT_RULES = `[공통]
 - 출장일정(출발·도착·복귀 시각, 장소)과 하이패스·영수증의 시각·장소가 맞아야 함
 - 동행자 식대가 동행자의 별도 정산과 중복되지 않는지 확인
 - 대리운전비는 비용으로 인정하지 않음
+- 자차 유류비의 증빙은 네이버 지도 길찾기 캡처(첫 경로의 연료비, 편도 캡처면 2배). 통행료는 영수증이 따로 있어야 함
 - 법적 증빙: 카드 매출전표(사업자번호 포함), 세금계산서, 지출증빙용 현금영수증. 카드앱 캡처·계좌이체 내역·자진발급 현금영수증은 보완 요청
 
 [계정대체]
 - 계정구분(A~H)과 사용 용도 일치, 금액(재고 단가) 기재, 출고 전 상신`;
 
 /** 무엇을 기준으로 본 판정인지. 검토 기준·식대 한도가 바뀌거나 JUDGE 를 올리면 예전 판정은 다시 검토함 */
-const JUDGE = 3;   // 질문(askBatch)이나 계산(finalize)이 바뀌어 판정이 달라지면 올림
+const JUDGE = 4;   // 질문(askBatch)이나 계산(finalize)이 바뀌어 판정이 달라지면 올림
 const basisOf = (rules, rates = {}) => require('crypto').createHash('sha1').update(JSON.stringify([JUDGE, rules, ...Object.values(MEAL).map(k => String(rates[k] ?? ''))])).digest('hex').slice(0, 12);
 
 /** 검토 기준에서 빠진 줄(−)과 더한 줄(+). 슬랙 글에 넣으므로 멘션·코드블록 기호는 막음 */
@@ -59,9 +60,10 @@ async function askBatch(ai, items, rules) {
   const prompt = `너는 회사 회계팀의 검토 보조야. 아래 결재 문서 ${items.length}건을 각각 [검토 기준]에 맞는지 보고 JSON 하나로만 답해. 실제 승인·반려는 사람이 해.
 문서끼리는 서로 상관없어. 문서마다 그 문서의 자료만 보고 따로 판단하고, 한 건도 빠뜨리지 마. ${DATA_ONLY}
 {"documents": [문서마다 하나씩 {"doc": 문서 번호,
- "evidence": [그 문서의 첨부에 든 증빙마다 하나씩. 첨부 하나에 증빙이 여러 장이면 각각 따로, 증빙이 아닌 첨부도 kind "기타" 로 하나 {"file": 첨부 번호, "kind": "카드매출전표"|"세금계산서"|"현금영수증(지출증빙)"|"현금영수증(자진발급)"|"카드앱 캡처"|"계좌이체 내역"|"거래명세서"|"견적서"|"인보이스"|"승차권"|"하이패스"|"기타",
-   "vendor": 실제 판매자 이름(없으면 보이는 거래처), "date": "YYYY-MM-DD" 또는 "", "time": "HH:MM" 또는 "", "place": 주소·구간·영업소 또는 "", "amount": 부가세를 포함한 합계(숫자만, 못 읽으면 null), "currency": "KRW" 같은 통화 코드,
-   "count": 이 금액이 금회집행액의 증빙이면 true (같은 거래를 두 번 세지 않게 세금계산서와 거래명세서가 같이 있으면 하나만 true, 견적서·참고자료는 false), "level": "pass"|"warn"|"fail", "note": 이유 한 문장 또는 "", "amount_only": true|false}],
+ "evidence": [그 문서의 첨부에 든 증빙마다 하나씩. 첨부 하나에 증빙이 여러 장이면 각각 따로, 증빙이 아닌 첨부도 kind "기타" 로 하나 {"file": 첨부 번호, "kind": "카드매출전표"|"세금계산서"|"현금영수증(지출증빙)"|"현금영수증(자진발급)"|"카드앱 캡처"|"계좌이체 내역"|"거래명세서"|"견적서"|"인보이스"|"승차권"|"하이패스"|"길찾기 캡처"|"기타",
+   "vendor": 실제 판매자 이름(없으면 보이는 거래처), "date": "YYYY-MM-DD" 또는 "", "time": "HH:MM" 또는 "", "place": 주소·구간·영업소 또는 "", "amount": 부가세를 포함한 합계(숫자만, 못 읽으면 null. 길찾기 캡처는 첫 번째 경로의 연료비만), "currency": "KRW" 같은 통화 코드,
+   "round_trip": 길찾기 캡처일 때만, 출발지와 마지막 도착지가 같은 왕복 경로면 true 편도면 false,
+   "count": 이 금액이 금회집행액의 증빙이면 true (같은 거래를 두 번 세지 않게 세금계산서와 거래명세서가 같이 있으면 하나만 true, 견적서·참고자료는 false. 길찾기 캡처는 자차 유류비 증빙이라 true), "level": "pass"|"warn"|"fail", "note": 이유 한 문장 또는 "", "amount_only": true|false}],
  "amount": 결의서의 금회집행액 합계(숫자. 문서에 없으면 null), "approved_amount": 참조 품의서의 품의 금액 합계(숫자. 없으면 null),
  "meals": [{"meal": "조식"|"중식"|"석식", "amount": 청구한 식대(숫자), "people": 인원 수}] (출장 식대만, 없으면 []),
  "checks": [{"title": 짧은 항목 이름, "level": "pass"|"warn"|"fail", "detail": 문서의 어떤 값을 보고 그렇게 봤는지 한두 문장, "amount_only": true|false}],
@@ -121,7 +123,7 @@ async function reviewBatch(ai, items, opt) {
   const usd = [...got.values()].some(a => (Array.isArray(a.evidence) ? a.evidence : []).some(x => /^USD$/i.test(str(x && x.currency)))) && opt.usdRate ? await opt.usdRate().catch(() => null) : null;
   const done = [...got].map(([it, { files, ...a }]) => {
     const rows = (Array.isArray(a.evidence) ? a.evidence : []).map(x => ({ x, f: x && files.find(f => f.no === Number(x.file)) })).filter(r => r.f);   // 다른 문서의 첨부 번호를 댄 줄은 버림
-    const evidence = rows.map(({ x, f }, i) => ({ id: i + 1, name: f.name, where: f.where, kind: str(x.kind, 30) || '기타', vendor: str(x.vendor, 60), date: str(x.date, 10), time: str(x.time, 5), place: str(x.place, 80), amount: money(x.amount), currency: str(x.currency, 3).toUpperCase() || 'KRW' }));
+    const evidence = rows.map(({ x, f }, i) => ({ id: i + 1, name: f.name, where: f.where, kind: str(x.kind, 30) || '기타', vendor: str(x.vendor, 60), date: str(x.date, 10), time: str(x.time, 5), place: str(x.place, 80), amount: money(x.amount) != null && str(x.kind, 30) === '길찾기 캡처' && x.round_trip === false ? money(x.amount) * 2 : money(x.amount), currency: str(x.currency, 3).toUpperCase() || 'KRW' }));
     const unread = [...it.unread, ...files.filter(f => !rows.some(r => r.f === f)).map(f => ({ name: f.name, why: 'AI 가 읽은 내용을 주지 않았어요' }))];
     return { doc: it.doc, review: finalize({ ...a, evidence: rows.map(({ x }, i) => ({ id: i + 1, count: x.count, level: x.level, note: mask(str(x.note, 300)), amount_only: x.amount_only })) }, { ...it, evidence, unread, rates, usd }) };
   });

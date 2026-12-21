@@ -1395,6 +1395,17 @@ test('결재 검토: 검토 기준에서 바뀐 줄만 슬랙 글로', () => {
   assert.match(RV.rulesDiff('가\n나', '나\n가'), /순서/);
 });
 
+test('결재 검토 묶음: 길찾기 캡처는 연료비를 유류비 증빙으로, 편도면 두 배', async () => {
+  const real = AI.completeWithFiles, item = (id, text) => ({ doc: { docId: id }, text, refs: [], comments: [], unread: [], files: [{ name: `${id}.png`, where: '결의서', mime: 'image/png', data: id }, { name: `${id}식대.jpg`, where: '결의서', mime: 'image/jpeg', data: id + 'm' }] });
+  AI.completeWithFiles = async (_a, p) => JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => { const [map, meal] = [...s.matchAll(/<첨부 번호="(\d+)"/g)].map(m => Number(m[1]));
+    return { doc: i + 1, amount: i ? 66178 : 60089, checks: [{ title: '확인', level: 'pass' }], evidence: [{ file: map, kind: '길찾기 캡처', amount: 6089, round_trip: !i, count: true, level: 'pass' }, { file: meal, kind: '카드매출전표', amount: 54000, count: true, level: 'pass' }] }; }) });
+  try {
+    const [round, one] = await RV.reviewBatch({}, [item('a', '금회집행액 60,089'), item('b', '금회집행액 66,178')], { rules: '', rates: {} });
+    assert.equal(round.review.verdict, 'pass', JSON.stringify(round.review.checks)); assert.equal(round.review.evidenceSum, 60089);
+    assert.equal(one.review.verdict, 'pass', '편도 캡처는 왕복으로'); assert.equal(one.review.evidence[0].amount, 12178);
+  } finally { AI.completeWithFiles = real; }
+});
+
 test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글 이름', () => {
   assert.equal(RV.mask('카드 1234-5678-9012-3456 / 900101-1234567'), '카드 1234-****-****-3456 / 900101-*******');
   assert.deepEqual([RV.hasNumber('합계 1,230,000원', 1230000), RV.hasNumber('합계 1,230,000원', 230000), RV.hasNumber('11,230,000', 1230000), RV.hasNumber('합계 0원', 0), RV.hasNumber('합계 10원', 0)], [true, false, false, true, false]);

@@ -76,9 +76,10 @@ yarn dist:mac|dist:win|dist:linux   # app/ 으로 번들한 뒤 설치 파일 �
 화면 코드를 저장하면 다시 만들어 창을 새로고침합니다 (`scripts/ui-watch.mjs`, Node 22 이상 필요). 개발할 때도 배포본처럼 만든 파일을 엽니다. 개발 서버(http)로 열면 이 PC 의 증빙 이미지(file:)를 보여 줄 수 없기 때문입니다.
 
 ### 배포와 자동 업데이트
-1. `package.json` 의 `version` 을 올리고 커밋
-2. `git tag v0.3.0 && git push origin main --tags`
-3. GitHub Actions: 테스트 → Release 생성 → Windows/macOS/Linux 빌드가 Release 에 업로드 (태그와 package.json 버전이 다르면 실패)
+맥에서 `yarn deploy` (`scripts/deploy.sh`): 테스트 → 버전 올리기 → 전 플랫폼 빌드(맥 서명·공증) → 버전 커밋·태그 → Release 에 설치 파일과 `version.json` 을 올리고 공개. GitHub Actions 는 시험만 돌리고 배포하지 않습니다.
+- 인터넷이 끊기면 공증은 두 번 더, 파일 올리기는 파일마다 다섯 번 더 시도합니다.
+- 그래도 멈추면 `yarn deploy` 를 다시 하고 같은 버전을 고르면, 그 사이 코드가 안 바뀌었을 때 빌드 없이 못 올린 파일만 올립니다 (`dist/.built` 에 빌드한 버전·커밋).
+- 올라간 파일은 내용(sha256)까지 이번 빌드와 같아야 건너뜁니다.
 
 설치된 앱은 시작할 때와 6시간마다 [Releases](https://github.com/dfd1123/rb-trip-assistant/releases) 를 확인합니다.
 - **Windows · AppImage**: 백그라운드로 받아두고 상단 알림의 [지금 재시작]으로 적용
