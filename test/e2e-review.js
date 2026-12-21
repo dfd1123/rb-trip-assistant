@@ -58,6 +58,11 @@ app.whenReady().then(async () => {
       onDoc: d => { if (d.state === 'done') reviews[d.docId] = { ...reviews[d.docId], ...d.review, by: '가짜 AI', reviewedAt: new Date().toISOString() }; if (d.state === 'error') reviews[d.docId] = { error: d.error }; send({ ...d, review: reviews[d.docId] }); } });
     assert.deepEqual(await runReview(['1', '2', '4']), { total: 3, failed: 1 }, '한 문서가 실패해도 나머지는 계속');
     assert.equal(asked.filter(p => p.startsWith('아래 첨부마다')).length, 2, '첨부 읽기도 문서마다 따로 (결재 검토는 결제한 키만 씀)');
+    { // 마지막 AI 답을 기다리는 사이에 끼워 넣은 문서도 검토함 (끝날 때까지 '검토 전'으로 남지 않게)
+      const docs = [{ docId: '1', formId: '7', docNo: '시험팀-26-12-0001' }], done = [];
+      await runner.runReviewDocs(env, { docs, ai: { provider: 'anthropic', paid: true }, rules: '', rates: {}, onDoc: d => { if (d.state !== 'done') return; done.push(d.docId); if (d.docId === '1') docs.push({ docId: '2', formId: '7', docNo: '시험팀-26-12-0002' }); } });   // 1 의 답이 올 때 = 읽기는 다 끝나고 답만 기다리는 때
+      assert.deepEqual(done.sort(), ['1', '2']);
+    }
     { // 다른 PC 가 같은 자료로 검토해 둔 결과가 있으면 AI 를 부르지 않음. 결재가 끝난 문서 줄은 정리
       const n = asked.length, done = [], seen = []; let tidied;
       const shared = { get: async (docId, print) => { seen.push(print); return docId === '1' ? { verdict: 'pass', checks: [], by: '다른 PC' } : null; }, tidy: async lineOf => { tidied = await lineOf('2'); } };

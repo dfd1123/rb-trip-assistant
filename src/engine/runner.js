@@ -598,9 +598,11 @@ async function runReviewDocs(env, { docs, ai, rules, rates, saved, onSaved = () 
   const running = new Set();
   const alone = item => { const p = ask([item]); running.add(p); p.catch(() => {}).finally(() => running.delete(p)); };
   try {
-    for (const [i, d] of docs.entries()) {
+    // 도는 중에 끼워 넣은 문서(docs 가 늘어남)도 함: 마지막 답들을 기다리는 사이에 온 것까지
+    let i = 0; const next = async () => { while (i >= docs.length && running.size) await Promise.race(running); return docs[i++]; };
+    for (let d; (d = await next());) {
       if (quota) { end(d.docId, { error: quota }); continue; }   // 한도를 다 썼으면 남은 문서는 묻지 않음
-      env.log(`${i + 1}/${docs.length} 문서 읽는 중`);
+      env.log(`${i}/${docs.length} 문서 읽는 중`);
       open.add(d.docId); onDoc({ docId: d.docId, state: 'run' });
       let item; try { item = await Promise.race([readDoc(gw, ai, d), stopped]); }
       catch (e) { if (e.cancelled || /로그인 세션 없음/.test(e.message)) throw e; end(d.docId, { error: e }); continue; }
