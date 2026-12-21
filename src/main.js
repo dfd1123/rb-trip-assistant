@@ -373,24 +373,62 @@ async function reportDone(j) {
 const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
 const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
 const reviewBasis = cfg => require('./engine/review').basisOf(reviewRules(cfg), cfg.rates);
-/** 기준 저장. 처음 기준과 같으면 비워 둠: 글로 저장하면 앱이 기본 기준을 고쳐도 옛 기준에 묶임 */
-function saveReviewRules(cfg, text) {
-  const { DEFAULT_RULES } = require('./engine/review'), next = text.replace(/\r\n/g, '\n').trim().slice(0, 20000), before = reviewRules(cfg);
-  const after = reviewRules(store.saveConfig({ reviewRules: next === DEFAULT_RULES ? '' : next }));
-  if (after !== before) reportRules(before, after, after === DEFAULT_RULES);
-  return after;
+// 검토 기준은 회사 Microsoft Lists 목록에 두고 이 PC 엔 마지막으로 받은 것을 둠. 링크는 개발 중엔 .env, 배포본엔 builtin-key.json
+const rulesUrl = () => (process.env.MS_RULES_URL || (() => { try { return require('./engine/builtin-key.json').msRulesUrl; } catch (e) { return ''; } })() || '').trim();
+const msSes = () => session.fromPartition('persist:ms');
+let rulesNote = '';
+/** 앱 창에서 Microsoft 웹 로그인 (비밀번호는 사람이 Microsoft 화면에 직접 넣음). 목록이 열리면 닫힘 */
+function msLogin(url) {
+  const host = new URL(url).host;
+  return new Promise((ok, no) => {
+    const w = new BrowserWindow({ width: 1000, height: 760, title: 'Microsoft 로그인', autoHideMenuBar: true, webPreferences: { partition: 'persist:ms' } });
+    w.webContents.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'Escape') w.close(); });
+    let done = false;
+    w.webContents.on('did-navigate', async (e, u) => { if (new URL(u).host === host && (await msSes().cookies.get({ url: `https://${host}`, name: 'FedAuth' })).length) { done = true; w.close(); } });
+    w.on('closed', () => done ? ok() : no(new Error('Microsoft 로그인을 마치지 않았어요.')));
+    w.loadURL(url);
+  });
 }
-/** 바뀐 검토 기준을 개발자 슬랙으로. 못 보내도 저장은 그대로 */
-async function reportRules(before, after, reset) {
+/** 로그인 쿠키로 목록을 다룸. 로그인이 풀렸으면 interactive 일 때만 로그인 창을 띄우고 다시 */
+async function withExcel(interactive, fn) {
+  // 응답이 없으면 창이 멈춘 듯 보이므로 20초에 끊음
+  const MS = require('./engine/mslist'), url = rulesUrl(), env = { fetch: async (u, o = {}) => {
+    const r = await msSes().fetch(u, { ...o, credentials: 'include', signal: AbortSignal.timeout(20000) }).catch(e => { devLog(`[list] ${o.method || 'GET'} ${u.split('/_api/')[1]} ✖ ${e.message}`); throw new Error(`검토 기준 목록이 응답하지 않아요: ${e.message}`); });
+    devLog(`[list] ${o.method || 'GET'} ${u.split('/_api/')[1]} → ${r.status} ${r.headers.get('content-type')}`); return r; } };
+  try { return await fn(MS, env, url); }
+  catch (e) { devLog(`[list] ${e.message}`); if (!e.login || !interactive) throw e; }
+  await msLogin(url);
+  try { return await fn(MS, env, url); }
+  catch (e) { if (e.login) throw new Error('검토 기준 목록을 볼 권한이 없어요. 회계팀 관리자에게 목록 공유(편집 권한)를 요청해 주세요.'); throw e; }   // 로그인했는데도 거절 = 공유 안 받음
+}
+/** 목록의 기준을 받아 이 PC 에 둠. 못 받으면 이 PC 의 기준을 그대로 쓰고 이유를 화면에 */
+async function pullRules(interactive = false) {
+  if (!rulesUrl()) return;
   try {
-    const { token, channel } = slackKeys(), cfg = store.config();
-    const text = `📝 결재 검토 기준 변경${reset ? ' (처음 기준으로 되돌림)' : ''}\n${cfg.name || '(이름 없음)'} · ${cfg.budgetDept || '-'} · 계정 ${cfg.lastLoginId || cfg.gwId || '-'} · v${app.getVersion()}\n`
-      + '```' + require('./engine/review').rulesDiff(before, after).slice(0, 3000) + '```';
-    await require('./engine/errreport').sendReport({ token, channel, fetch: net.fetch, text, files: [{ name: '검토기준-이전.txt', data: before }, { name: '검토기준-지금.txt', data: after }] });
-  } catch (e) { console.log('[report] 검토 기준 변경 보내기 실패:', e.message); }
+    await withExcel(interactive, async (MS, env, url) => {
+      const now = await MS.readRules(env, url);
+      if (!now) await MS.writeRules(env, url, reviewRules(store.config()));   // 빈 목록이면 지금 기준으로 채움
+      else setRules(now);
+    });
+    rulesNote = '';
+  } catch (e) { if (interactive) throw e; rulesNote = `${e.message} 이 PC 에 저장된 기준으로 검토해요.`; }
+}
+/** 처음 기준과 같으면 비워 둠: 글로 저장하면 앱이 기본 기준을 고쳐도 옛 기준에 묶임 */
+const setRules = text => { const { DEFAULT_RULES } = require('./engine/review'); return reviewRules(store.saveConfig({ reviewRules: !text || text === DEFAULT_RULES ? '' : text })); };
+/** 기준 저장: 목록에 먼저 쓰고 이 PC 에. 그사이 다른 사람이 바꿨으면 덮지 않음 */
+async function saveReviewRules(cfg, text) {
+  const { DEFAULT_RULES } = require('./engine/review'), before = reviewRules(cfg);
+  let next = text.replace(/\r\n/g, '\n').trim().slice(0, 20000);
+  if (rulesUrl()) await withExcel(true, async (MS, env, url) => {
+    const now = await MS.readRules(env, url);
+    if ((now || DEFAULT_RULES) !== before) { setRules(now); throw new Error('그사이 다른 사람이 기준을 바꿨어요. 창을 다시 열어 바뀐 기준을 보고 고쳐 주세요.'); }
+    next = MS.fromRows(MS.toRows(next));   // 목록에서 다시 읽어도 같은 글이 되게 (한 줄에 기준 하나)
+    await MS.writeRules(env, url, next || DEFAULT_RULES); rulesNote = '';
+  });
+  return setRules(next);
 }
 async function loadReviewRows(env) {
-  const r = await runner.runReviewList(env); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close();
+  const r = await runner.runReviewList(env); if (r.allowed) await pullRules(); reviewAllowed = r.allowed; reviewRows = r.rows; if (!r.allowed) reviewView.close();
   const n = R.pendingNotice(seenDocs, r); seenDocs = r.allowed ? new Set(r.rows.map(d => d.docId)) : null;
   if (n && !(mainWin && !mainWin.isDestroyed() && mainWin.isFocused() && reviewView.isVisible())) remindNotify(n.title, n.body, () => openFrom('review-open', n.docId), '지금 보기');
   return r;
@@ -533,7 +571,7 @@ async function gwLogout() {
   if (viewWin && !viewWin.isDestroyed()) viewWin.destroy();
   const ses = session.fromPartition('persist:gw');
   await ses.clearStorageData(); await ses.clearCache();
-  sessionCreds = null; reviewAllowed = false; reviewRows = []; seenDocs = null; reviewView.close(); store.clearReviews();
+  sessionCreds = null; reviewAllowed = false; reviewRows = []; seenDocs = null; reviewView.close(); store.clearReviews(); msSes().clearStorageData().catch(() => {});
   store.saveConfig({ hasCar: null, ...store.carFor(''), gwPwEnc: '', gwUser: null, name: '', budgetDept: '', budgetDepts: [], profileOf: '' });
   return { ok: true };
 }
@@ -890,8 +928,9 @@ async function route(p, body = {}) {
       return loadReviewRows(reviewEnv());
     case '/api/job/review-run': return startReview(body);
     case '/api/review/data': { needReview(); const ai = aiSettings(cfg); const basis = reviewBasis(cfg);
-      return { reviews: Object.fromEntries(Object.entries(store.reviews()).filter(([, r]) => r.basis === basis)), rules: reviewRules(cfg), ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
-    case '/api/review/rules': needReview(); return { rules: saveReviewRules(cfg, String(body.rules || '')) };   // 비우면 기본 기준
+      return { reviews: Object.fromEntries(Object.entries(store.reviews()).filter(([, r]) => r.basis === basis)), rules: reviewRules(cfg), rulesNote, ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
+    case '/api/review/rules': needReview(); return { rules: await saveReviewRules(cfg, String(body.rules || '')) };   // 비우면 기본 기준
+    case '/api/review/rules-pull': needReview(); await pullRules(true); return { rules: reviewRules(store.config()) };   // Microsoft 로그인 후 목록 기준 받기
     case '/api/review/comments': return { list: await reviewComments(body.docId, true) };
     case '/api/review/comment': return postReviewComment(String(body.docId), body.parts);
     case '/api/review/people': return { list: await reviewPeople(String(body.docId), String(body.q || '').trim()) };

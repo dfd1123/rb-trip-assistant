@@ -400,8 +400,8 @@ body:has(#tab-review:not(.hidden)) main{max-width:none;width:100%;flex:1;min-hei
 .rv-cm{position:relative;min-height:50px;padding:9px 0 9px 42px;border-bottom:1px solid var(--line)} .rv-cm.re{margin-left:16px}
 .rv-cm .av{position:absolute;left:0;top:9px;width:32px;height:32px;border-radius:50%;object-fit:cover;background:var(--accent-soft);color:var(--accent);font-weight:600;text-align:center;line-height:32px} .rv-cm small{color:var(--muted);margin-left:6px} .rv-cm p{margin:3px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .rv-sh{display:flex;justify-content:space-between;align-items:center}
-#rvEv table{width:100%;border-collapse:collapse;font-size:13px} #rvEv th,#rvEv td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var(--line)} #rvEv th{color:var(--muted);font-weight:600} #rvEv .n{text-align:right;white-space:nowrap}
 #rvRulesModal textarea{width:100%;min-height:380px;line-height:1.6}
+#rvClaims{margin-bottom:14px} #rvEv table{width:100%;border-collapse:collapse;font-size:13px} #rvEv th,#rvEv td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var(--line)} #rvEv th{color:var(--muted);font-weight:600} #rvEv .n{text-align:right;white-space:nowrap}
 .tag{color:#1763d1;background:#e0edff;border-radius:4px;box-shadow:0 0 0 1px #e0edff} .rv-cm .tag{font-weight:600}
 #rvReq{display:block;line-height:1.5} #rvReq,#rvMark{scrollbar-gutter:stable;white-space:pre-wrap;overflow-wrap:break-word} #rvMark{position:absolute;inset:0;overflow:hidden;pointer-events:none;color:transparent;padding:8px 10px;border:1px solid transparent;line-height:1.5}
 #root{display:contents}

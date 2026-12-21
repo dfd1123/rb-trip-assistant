@@ -38,26 +38,30 @@ app.whenReady().then(async () => {
     // AI 검토: 문서 1 은 합계 일치(증빙은 참조 품의서에), 2 는 부족 + 못 읽는 첨부, 4 는 AI 오류
     const b64 = s => Buffer.from(s).toString('base64');
     mock.setReview({ docs: {
-      1: { html: '<table><tr><td>금회집행액</td><td>4,700</td></tr><tr><td>카드</td><td>1234-5678-9012-3456</td></tr></table>', refs: ['R1'], comments: [{ empName: '김회계', picFileId: 'p1', deptName: '회계팀', createDate: '2026-12-10 10:00:00', contents: '영수증 첨부해 주세요' }] },
+      1: { html: '<table><tr><td>집행총금액</td><td>일금 사천칠백원 정 ( ￦ 4,700 )</td></tr></table><table><tr><td>No</td><td>거래처명<br>(사업자번호)</td><td>은행</td><td>계좌번호<br>(카드번호)</td><td>예금주</td><td>총금액</td></tr>'
+        + '<tr><td>1-1-1</td><td>우체국 (101-83-02925)</td><td></td><td>(1234-5678-9012-3456)</td><td></td><td>4,700</td></tr><tr><td>비고</td><td>택배비</td></tr><tr><td>합계</td><td>4,700</td></tr></table>', refs: ['R1'], comments: [{ empName: '김회계', picFileId: 'p1', deptName: '회계팀', createDate: '2026-12-10 10:00:00', contents: '영수증 첨부해 주세요' }] },
       R1: { html: '<p>품의금액 5,000</p>', files: [{ sn: 'F1', name: '영수증', ext: 'jpg' }] },
       2: { html: '<p>금회집행액 30,000</p>', files: [{ sn: 'F2', name: '전표', ext: 'pdf' }, { sn: 'F3', name: '내역', ext: 'hwp' }, { sn: 'F2B', name: '전표 사본', ext: 'pdf' }] },
       3: { html: '<p>금회집행액 30,000</p>' },
       4: { html: '<p>금회집행액 1</p>' } }, files: { F1: b64('r1'), F2: b64('r2'), F2B: b64('r2') } });
-    // 가짜 AI: 문서마다 답을 만듦. 4 는 묶음에서는 빠뜨리고, 혼자 물어도 엉뚱한 답
+    // 가짜 AI: 읽기엔 첨부마다 증빙, 판정엔 문서마다 답. 4 는 묶음에서는 빠뜨리고, 혼자 물어도 엉뚱한 답
     const asked = [];
     AI.completeWithFiles = async (_ai, p, files) => { asked.push(p);
+      if (p.startsWith('아래 첨부마다')) return JSON.stringify({ files: [...p.matchAll(/<첨부 번호="(\d+)"/g)].map(([, no]) => ({ file: Number(no),
+        evidence: [{ kind: '카드매출전표', vendor: '우체국', date: '2026-12-09', amount: Buffer.from(files.find(f => f.label === `첨부 ${no}`).data, 'base64').toString() === 'r1' ? 4700 : '10,000', currency: 'KRW' }] })) });
       const documents = p.split('<문서 번호="').slice(1).map(s => { const id = /시험팀-26-12-000(\d)/.exec(s)[1];
-        return id === '4' ? null : { doc: Number(/^\d+/.exec(s)[0]), amount: id === '1' ? 4700 : 30000, approved_amount: 5000, meals: [], checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], summary: '확인했어요.', request: '', confidence: 0.8,
-          evidence: [...s.matchAll(/<첨부 번호="(\d+)"/g)].map(([, no]) => ({ file: Number(no), kind: '카드매출전표', vendor: '우체국', date: '2026-12-09', amount: Buffer.from(files.find(f => f.label === `첨부 ${no}`).data, 'base64').toString() === 'r1' ? 4700 : '10,000', currency: 'KRW', count: true, level: 'pass' })) }; });
+        return id === '4' ? null : { doc: Number(/^\d+/.exec(s)[0]), checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], summary: '확인했어요.', request: [], confidence: 0.8 }; });
       return JSON.stringify({ documents: documents.filter(Boolean) }); };
     const reviews = {}, runReview = (ids, send = () => {}) => runner.runReviewDocs(env, { docs: ids.map(id => ({ docId: id, formId: '7', docNo: `시험팀-26-12-000${id}`, title: '시험' })), ai: {}, rules: Review.DEFAULT_RULES, rates: { lunch: 15000 },
       onDoc: d => { if (d.state === 'done') reviews[d.docId] = { ...reviews[d.docId], ...d.review, by: '가짜 AI', reviewedAt: new Date().toISOString() }; if (d.state === 'error') reviews[d.docId] = { error: d.error }; send({ ...d, review: reviews[d.docId] }); } });
     assert.deepEqual(await runReview(['1', '2', '4']), { total: 3, failed: 1 }, '한 문서가 실패해도 나머지는 계속');
-    assert.equal(asked.length, 2, '문서 3건·첨부 3개를 요청 하나로, 답이 빠진 문서만 다시');
+    assert.equal(asked.length, 3, '첨부는 한 번에 읽고, 판정도 한 번에, 답이 빠진 문서만 다시 판정');
+    const judged = asked.find(p => p.includes('<문서 번호="'));
+    assert.deepEqual(reviews[1].claims.map(c => [c.vendor, c.amount, c.how]), [['우체국', 4700, 'same']], '채주 줄과 증빙을 맞춤');
     assert.equal(reviews[1].verdict, 'pass', JSON.stringify(reviews[1]));
     assert.equal(reviews[1].evidence[0].where, '참조 문서', '증빙이 품의서에 있어도 찾음');
-    assert.ok(asked[0].includes('1234-****-****-3456') && !asked[0].includes('5678'), '카드번호는 가려서 보냄');
-    assert.ok(asked[0].includes('금회집행액\t4,700') && asked[0].includes('영수증 첨부해 주세요') && asked[0].includes('품의금액 5,000'), '본문·댓글·참조문서를 같이 봄');
+    assert.ok(judged.includes('1234-****-****-3456') && !asked.some(p => p.includes('5678')), '카드번호는 가려서 보냄');
+    assert.ok(judged.includes('택배비') && judged.includes('영수증 첨부해 주세요') && judged.includes('품의금액 5,000') && judged.includes('<앱 계산>'), '본문·댓글·참조문서·앱 계산을 같이 봄');
     assert.equal(reviews[2].evidence.length, 1, '같은 파일은 한 번만');
     assert.equal(reviews[2].verdict, 'warning', '못 읽은 첨부가 있으면 부족분을 확정하지 않음'); assert.match(reviews[2].summary, /내역\.hwp/);
     assert.match(reviews[4].error, /AI 답을 읽지 못했어요/);

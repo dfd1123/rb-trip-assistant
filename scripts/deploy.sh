@@ -13,6 +13,7 @@
 #   - .env 의 OPEN_API_KEY (한국수출입은행 환율 키, 앱에 내장)
 #   - .env 의 NAVER_CLIENT_ID / NAVER_CLIENT_SECRET (네이버 지역 검색 키, 앱에 내장)
 #   - .env 의 SLACK_BOT_TOKEN / SLACK_CHANNEL (실패 기록을 받을 슬랙 봇·채널, 앱에 내장)
+#   - .env 의 MS_RULES_URL (검토 기준 Microsoft Lists 목록 주소, 앱에 내장)
 set -e
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

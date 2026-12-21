@@ -100,6 +100,7 @@ export function listenReview() {
 }
 /** 기준이 바뀌면 예전 판정은 빠져서 오고, 빠진 문서는 바로 다시 검토 */
 export async function saveRules(rules) { await rpc('/api/review/rules', { rules }); await queryClient.fetchQuery({ ...DATA, staleTime: 0 }); autoReview(); }
+export async function pullRules() { const { rules } = await rpc('/api/review/rules-pull'); await queryClient.fetchQuery({ ...DATA, staleTime: 0 }); autoReview(); return rules; }
 
 /* ---------- 댓글 ---------- */
 export const commentsQuery = docId => ({ queryKey: ['review', 'comments', docId], queryFn: async () => (await rpc('/api/review/comments', { docId })).list, enabled: !!docId, staleTime: 0, gcTime: 0 });

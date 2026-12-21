@@ -1329,53 +1329,82 @@ test('결재 검토 탭: 배포본은 회계팀만, 개발 실행은 모두', ()
 });
 
 const RV = require('../src/engine/review');
-const ev = (id, amount, o = {}) => ({ id, name: `영수증${id}.jpg`, where: '결의서', kind: '카드매출전표', vendor: '가게', date: '2026-12-10', time: '12:00', place: '', currency: 'KRW', note: '', amount, ...o });
-const ans = (o = {}) => ({ amount: 30000, approved_amount: null, evidence: [{ id: 1, count: true, level: 'pass' }, { id: 2, count: true, level: 'pass' }], meals: [], checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], summary: '문제 없음', request: '', confidence: 0.9, ...o });
-const ctx = (o = {}) => ({ text: '금회집행액 30,000', evidence: [ev(1, 10000), ev(2, 20000)], rates: { breakfast: 8000, lunch: 15000, dinner: 15000 }, ...o });
+const RATES = { breakfast: 8000, lunch: 15000, dinner: 15000 };
+/** 그룹웨어 결의서 본문 글(표의 칸마다 한 줄) 흉내 */
+const body = (total, rows) => ['금액', `일금 ( ￦ ${total.toLocaleString('en')} )`, '집행총금액', `일금 ( ￦ ${total.toLocaleString('en')} )`, 'No', '거래처명', '(사업자번호)', '은행', '계좌번호', '(카드번호)', '예금주', '총금액',
+  ...rows.flatMap(([cells, memo], i) => [`70-1-${i + 1}`, ...cells, '비고', memo || '']), '합계', total.toLocaleString('en')].join('\n');
+const ev = (id, amount, o = {}) => ({ id, name: `증빙${id}.jpg`, where: '결의서', kind: '카드매출전표', vendor: '가게', bizno: '', date: '2026-12-10', time: '', place: '', items: '', supply: null, currency: 'KRW', amount, ...o });
 
-test('결재 검토 판정: 합계는 코드가 계산하고, 판정은 가장 나쁜 항목을 따름', () => {
-  assert.equal(RV.finalize(ans(), ctx()).verdict, 'pass');
-  const short = RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 15000)] }));
-  assert.equal(short.verdict, 'critical'); assert.match(short.summary, /5,000원 적어요/); assert.match(short.request, /5,000원 적어요/);
-  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 25000)] })).verdict, 'warning', '증빙이 더 많음');
-  assert.equal(RV.finalize(ans({ checks: [{ title: '대리운전비', level: 'fail', detail: 'x' }] }), ctx()).verdict, 'critical');
-  assert.equal(RV.finalize(ans({ checks: [{ title: 'x', level: 'great', detail: '' }] }), ctx()).verdict, 'warning', '모르는 값은 정상으로 안 봄');
-  assert.throws(() => RV.finalize(ans({ checks: [] }), ctx()), /검토 항목/);
+test('결재 검토 계산: 결의서 채주내역 표에서 청구 줄을 읽음 (계좌번호·카드번호는 금액이 아님)', () => {
+  const t = body(261964, [[['동우종합상사 (306-27-66339)', '(9500-6100-0642-4305)', '61,600'], 'AS 소모품'], [['서일상사 (305-22-55101)', 'KB국민', '46840104050642', '신동욱(서일상사)', '4,000']], [['홍길동(임직원)', '0'], '0원 줄']]);
+  assert.deepEqual(RV.claimsOf(t), [{ no: '70-1-1', vendor: '동우종합상사', bizno: '306-27-66339', amount: 61600, memo: 'AS 소모품' }, { no: '70-1-2', vendor: '서일상사', bizno: '305-22-55101', amount: 4000, memo: '' }, { no: '70-1-3', vendor: '홍길동(임직원)', bizno: '', amount: 0, memo: '0원 줄' }]);
+  assert.equal(RV.claimsOf('금회집행액 1,000'), null, '표가 없으면 모름');
+  assert.equal(RV.approvedOf([{ text: '품의서정보\n적요\n소모품\n품의금액\n300,000\n4. 예산정보\n품의금액\n57-1' }]), 300000);
+  assert.equal(RV.approvedOf([{ text: '예산과목\n품의금액\n57-1' }]), null);
 });
 
-test('결재 검토 판정: 못 읽은 자료·못 읽은 금액·외화·지어낸 금액이면 정상이 아님, 0원은 정상 값', () => {
-  assert.equal(RV.finalize(ans(), ctx({ unread: [{ name: 'a.hwp', why: '읽을 수 없는 형식' }] })).verdict, 'warning');
-  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, null), ev(2, 20000)] })).verdict, 'warning');
-  assert.equal(RV.finalize(ans(), ctx({ evidence: [ev(1, 10000), ev(2, 20000, { currency: 'USD' })] })).verdict, 'warning');
-  const made = RV.finalize(ans({ amount: 99999 }), ctx()); assert.equal(made.verdict, 'warning'); assert.equal(made.amount, null);
-  assert.equal(RV.finalize(ans({ amount: null }), ctx()).verdict, 'warning');
-  const zero = RV.finalize(ans({ amount: 0, evidence: [] }), ctx({ text: '금회집행액 0', evidence: [] })); assert.equal(zero.amount, 0); assert.equal(zero.verdict, 'pass');
-  assert.equal(RV.finalize(ans({ evidence: [] }), ctx()).verdict, 'warning', '맞는 증빙 없음');
+test('결재 검토 계산: 청구 줄 ↔ 증빙 (같음·공급가액·여러 장 합계·더 큰 결제·없음), 같은 거래의 다른 증빙은 한 번만', () => {
+  const c = (amount, vendor = '홍길동(임직원)') => ({ no: `1-1-${amount}`, vendor, bizno: '', amount, memo: '' });
+  // 159345: 공급가액으로 청구, 증빙은 부가세 포함. 세금계산서와 거래명세서가 같은 거래
+  const m = RV.match([c(61600, '동우종합상사'), c(196364, '대화톱공구'), c(4000, '서일상사')], [ev(1, 216000, { kind: '거래명세서', vendor: '대화톱공구' }), ev(2, 67760, { vendor: '동우종합상사' }), ev(3, 4400, { vendor: '서일상사' }), ev(4, 216000, { kind: '세금계산서', supply: 196364, vendor: '대화톱공구' })]);
+  assert.deepEqual(m.claims.map(x => [x.how, x.ev]), [['vat', [2]], ['vat', [1]], ['vat', [3]]]); assert.deepEqual(m.unused, [4]);
+  const s = RV.match([c(23180), c(54715), c(50000, '가게'), c(9000)], [ev(1, 8380), ev(2, 14800), ev(3, 54715, { kind: '길찾기 캡처' }), ev(4, 110000), ev(5, null), ev(6, 22, { currency: 'USD' })]);
+  assert.deepEqual(s.claims.map(x => [x.how, x.ev]), [['sum', [1, 2]], ['same', [3]], ['over', [4]], ['none', []]]);
+  assert.deepEqual([27102, 27000].map(n => RV.match([c(n)], [ev(1, 29812, { vendor: 'ANTHROPIC' }), ev(2, 22, { currency: 'USD' })]).claims[0].how), ['vat', 'over'], '남은 줄 하나·원화 증빙 하나면 결제액이 더 큰 것');
+  assert.equal(RV.match([c(0)], [ev(1, 0)]).claims[0].how, 'zero', '0원 줄은 증빙 없이도 맞음');
+  // 159413: 5만원 청구에 $110 인보이스. 환율을 알면 더 큰 결제, 모르면 맞는 증빙 없음
+  const usd = rate => RV.match([c(50000, 'OpenAI')], [ev(1, 110, { currency: 'USD', vendor: 'OpenAI OpCo, LLC' })], rate).claims[0].how;
+  assert.deepEqual([usd(1400), usd(null), usd(400)], ['over', 'none', 'none']);
+  // 159383: 하루 식대에 하이패스가, 통행료에 식당 영수증이 섞이지 않게. 적요 날짜의 증빙만
+  const t = (amount, memo) => ({ ...c(amount), memo }), day = (id, amount, date, o) => ev(id, amount, { date, ...o });
+  const k = RV.match([t(13500, '왕복 통행료'), t(17980, '12/15 식대 (조식, 중식, 석식)')], [day(1, 7000, '2026-12-14', { kind: '하이패스', vendor: '한국도로공사' }), day(2, 6500, '2026-12-18', { kind: '하이패스' }), day(3, 6500, '2026-12-15'), day(4, 7000, '2026-12-16'), day(5, 3100, '2026-12-15'), day(6, 8380, '2026-12-15'), day(7, 8380, '2026-12-14')]);
+  assert.deepEqual(k.claims.map(x => x.ev), [[1, 2], [3, 5, 6]]);
+  // 159411: 공급가액 줄 하나 ↔ 부가세 포함 영수증 여러 장
+  assert.deepEqual(RV.match([c(116363)], [ev(1, 69000), ev(2, 59000), ev(3, 12600)]).claims[0], { ...c(116363), how: 'sum', ev: [1, 2] });
 });
 
-test('결재 검토 판정: 품의 초과와 식대 한도', () => {
-  const over = RV.finalize(ans({ approved_amount: 25000 }), ctx({ refs: [{ text: '품의금액 25,000' }] }));
-  assert.equal(over.verdict, 'warning'); assert.match(over.summary, /5,000원 많이/);
-  const meal = people => RV.finalize(ans({ meals: [{ meal: '중식', amount: 30000, people }] }), ctx()).verdict;
-  assert.deepEqual([meal(1), meal(2)], ['critical', 'pass']);
-  assert.equal(RV.finalize(ans({ meals: [{ meal: '중식', amount: 30000, people: 1 }] }), ctx({ rates: { lunch: '' } })).verdict, 'pass', '한도가 비면 안 봄');
+test('결재 검토 계산: 채주 적요의 식대 끼니·인원 → 한도 (설정이 비면 안 봄)', () => {
+  assert.deepEqual(RV.mealOf('1215식대(중, 석식)', RATES), { kinds: ['중식', '석식'], people: 1, limit: 30000 });
+  assert.deepEqual(RV.mealOf('12/15 중식·석식 2건', RATES).kinds, ['중식', '석식']);
+  assert.deepEqual(RV.mealOf('점심 식대 4인(조일웅, 정찬우, 이원무, 이재영)', RATES), { kinds: ['중식'], people: 4, limit: 60000 });
+  assert.deepEqual([RV.mealOf('유류비(왕복)', RATES), RV.mealOf('출장 중 식대', RATES), RV.mealOf('중식', { lunch: '' })], [null, null, null]);
+  assert.equal(RV.mealOf('조식', { breakfast: 0 }).limit, 0, '0 은 한도 0');
+  assert.equal(RV.mealOf('점심/저녁 2人 식대', RATES).people, 2);
+  // 끼니마다 한도까지로 깎아 청구: 조식 2,500+2,500 · 중식 8,380 · 석식 11,000+12,500→15,000 = 28,380
+  const day = (id, amount, time, kind = '카드앱 캡처') => ev(id, amount, { kind, date: '2026-12-18', time });
+  const meals = [day(1, 2500, '08:49'), day(2, 2500, '08:50'), day(3, 8380, '11:29'), day(4, 11000, '18:04'), day(5, 12500, '18:30'), day(6, 4700, '19:00', '하이패스')];
+  const line = (amount, memo) => ({ no: '82-8-1', vendor: '김철수(임직원)', bizno: '', amount, memo });
+  const cap = RV.match([line(28380, '12/18 식대 (조식, 중식, 석식 / 3식)')], meals, null, RATES).claims[0];
+  assert.deepEqual([cap.how, cap.ev], ['cap', [1, 2, 3, 4, 5]], '하이패스는 빼고 그날 영수증');
+  assert.equal(RV.match([line(30000, '12/18 식대 (조식, 중식, 석식)')], meals, null, RATES).claims[0].how, 'none', '깎은 합과 다르면 아님');
+  // 임직원 개인 지출 15,000원 ↔ 그날 18,000원 영수증 (휴게소 5,300·6,500 은 작아서 안 씀)
+  const out = RV.match([line(15000, '261215 출장')], [ev(1, 5300, { date: '2026-12-15' }), ev(2, 6500, { date: '2026-12-15' }), ev(3, 18000, { date: '2026-12-15' })]).claims[0];
+  assert.deepEqual([out.how, out.ev], ['over', [3]]);
 });
 
-test('결재 검토 판정: 실제 결제액이 더 커도 품의한 만큼만 청구했으면 정상 (달러 청구서 포함)', () => {
-  const v = (amt, cur, o = {}, a = {}) => RV.finalize(ans({ amount: 50000, approved_amount: 50000, evidence: [{ id: 1, count: true, level: 'pass' }], ...a }), ctx({ text: '금회집행액 50,000', refs: [{ text: '품의금액 50,000' }], evidence: [ev(1, amt, { currency: cur })], usd: 1400, ...o })).verdict;
-  assert.equal(v(110000, 'KRW'), 'pass');
-  assert.equal(v(110, 'USD'), 'pass');
-  assert.equal(v(110, 'USD', { usd: null }), 'warning', '환율을 모르면 확인 필요');
-  assert.equal(v(36, 'USD'), 'warning', '환율 차이로 뒤집힐 수 있으면 확인 필요');
-  assert.equal(v(110000, 'KRW', { refs: [] }), 'warning', '품의 금액을 모름');
-  assert.equal(v(110000, 'KRW', {}, { approved_amount: 40000 }), 'warning', '품의보다 많이 집행');
-  assert.equal(v(40000, 'KRW'), 'critical', '증빙이 모자람');
-  const say = { title: '금액 불일치', level: 'fail', detail: '$110 와 50,000원이 다름', amount_only: true }, other = { title: '거래처', level: 'warn', detail: '거래처가 다름', amount_only: false };
-  const full = (amt, checks, o = {}) => RV.finalize(ans({ amount: 50000, approved_amount: 50000, evidence: [{ id: 1, count: true, level: 'warn', note: '금액이 다름', amount_only: true }], checks, summary: '금액이 일치하지 않아 확인 필요', request: [{ text: '금액 차이를 확인해 주세요.', amount_only: true }, { text: '거래처를 확인해 주세요.', amount_only: false }] }), ctx({ text: '금회집행액 50,000', refs: [{ text: '품의금액 50,000' }], evidence: [ev(1, amt, { currency: 'USD' })], usd: 1400, ...o }));
-  const ok = full(110, [say]); assert.equal(ok.verdict, 'pass', 'AI 가 금액 차이를 또 지적해도'); assert.equal(ok.request, ''); assert.doesNotMatch(ok.summary, /일치하지/); assert.ok(!ok.checks.some(c => c.title === '금액 불일치'));
-  const mix = full(110, [say, other]); assert.equal(mix.verdict, 'warning', '다른 지적은 남음'); assert.equal(mix.request, '거래처를 확인해 주세요.'); assert.equal(mix.summary, '거래처가 다름');
-  assert.equal(full(110, [say], { usd: null }).verdict, 'critical', '계산으로 확인하지 못했으면 AI 지적을 버리지 않음');
-  assert.equal(v(null, 'KRW'), 'warning'); assert.equal(v(110000, 'KRW', { unread: [{ name: 'a', why: 'b' }] }), 'warning');
+test('결재 검토 계산: AI 에 주는 계산 결과 글', () => {
+  const it = { text: body(23180, [[['홍길동(임직원)', '23,180'], '1215식대(중, 석식)']]), refs: [{ text: '품의금액\n30,000' }] };
+  const d = { date: '2026-12-15' }, f = RV.factsOf(it, [ev(1, 8380, d), ev(2, 14800, d), ev(3, 8380, { kind: '카드앱 캡처' }), ev(4, null), ev(5, 22, { currency: 'USD' })], { rates: { ...RATES, dinner: 5000 }, usd: 1400 });
+  assert.equal(f.amount, 23180); assert.equal(f.approved, 30000);
+  assert.match(f.text, /결의 금액 23,180원 · 참조 품의 금액 30,000원 \(품의 안\)/);
+  assert.match(f.text, /청구 70-1-1 홍길동\(임직원\) · 1215식대\(중, 석식\) · 23,180원 → 증빙 여러 장의 합계: 증빙 1\(카드매출전표 8,380원\) \+ 증빙 2\(카드매출전표 14,800원\) · 식대 중식·석식 1명 한도 20,000원, 3,180원 넘음/);
+  assert.match(f.text, /청구 줄에 안 쓴 증빙 3\(카드앱 캡처 8,380원\): 이미 쓴 증빙과 금액이 같아/);
+  assert.match(f.text, /증빙 4\(카드매출전표 금액 못 읽음\): 금액을 못 읽었어요/); assert.match(f.text, /증빙 5\(카드매출전표 22 USD\): 외화, 환율 1,400원이면 약 30,800원/);
+  assert.match(RV.factsOf({ text: '금회집행액 1,000', refs: [] }, [], {}).text, /결의 금액 본문에서 못 찾음[\s\S]*채주내역 표를 찾지 못했어요/);
+});
+
+test('결재 검토 판정: 판정은 AI 가 기준으로, 못 읽은 자료·결의 금액을 모르면 정상이 아님', () => {
+  const facts = { amount: 30000, approved: null, claims: [{ no: '1', vendor: 'a', memo: '', amount: 30000, how: 'same', ev: [1], meal: null }] };
+  const j = (o = {}) => ({ checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], evidence: [], summary: '문제 없음', request: [], confidence: 0.9, ...o });
+  const ok = RV.finalize(j(), { evidence: [ev(1, 30000), ev(2, 30000)], facts });
+  assert.equal(ok.verdict, 'pass'); assert.equal(ok.request, ''); assert.deepEqual(ok.evidence.map(e => e.used), [true, false]); assert.equal(ok.claims[0].howText, '금액 같음');
+  const bad = RV.finalize(j({ checks: [{ title: '대리운전비', level: 'fail', detail: 'x' }], evidence: [{ id: 2, level: 'warn', note: '카드앱 캡처' }], request: ['영수증 주세요', '카드 1234-5678-9012-3456'] }), { evidence: [ev(1, 1), ev(2, 2)], facts });
+  assert.equal(bad.verdict, 'critical'); assert.equal(bad.request, '1. 영수증 주세요\n2. 카드 1234-****-****-3456'); assert.ok(bad.checks.some(c => c.title === '증빙: 증빙2.jpg' && c.level === 'warn'));
+  assert.equal(RV.finalize(j({ checks: [{ title: 'x', level: 'great' }] }), { facts }).verdict, 'warning', '모르는 값은 정상으로 안 봄');
+  assert.equal(RV.finalize(j(), { facts, unread: [{ name: 'a.hwp', why: '읽을 수 없는 형식' }] }).verdict, 'warning');
+  const none = RV.finalize(j(), { facts: { ...facts, amount: null } }); assert.equal(none.verdict, 'warning'); assert.match(none.summary, /결의 금액을 찾지 못했어요/);
+  assert.equal(RV.finalize(j(), { facts: { ...facts, amount: 0 } }).verdict, 'pass', '0원은 정상 값');
+  assert.throws(() => RV.finalize(j({ checks: [] }), { facts }), /검토 항목/);
 });
 
 test('결재 검토: 검토 기준·식대 한도가 바뀌면 예전 판정을 버림', () => {
@@ -1389,50 +1418,61 @@ test('결재 검토: 검토 기준·식대 한도가 바뀌면 예전 판정을 
   assert.deepEqual(s.saveReview('1', { basis: 'b', error: 'x' }), { basis: 'b', error: 'x' });
 });
 
-test('결재 검토: 검토 기준에서 바뀐 줄만 슬랙 글로', () => {
-  assert.equal(RV.rulesDiff('[공통]\n- 가\n- 나', '[공통]\n- 가\n- 다'), '− - 나\n+ - 다');
-  assert.equal(RV.rulesDiff('가', '가\n<!channel> ```'), "+ &lt;!channel&gt; '''", '멘션·코드블록으로 새지 않음');
-  assert.match(RV.rulesDiff('가\n나', '나\n가'), /순서/);
-});
-
-test('결재 검토 묶음: 길찾기 캡처는 연료비를 유류비 증빙으로, 편도면 두 배', async () => {
-  const real = AI.completeWithFiles, item = (id, text) => ({ doc: { docId: id }, text, refs: [], comments: [], unread: [], files: [{ name: `${id}.png`, where: '결의서', mime: 'image/png', data: id }, { name: `${id}식대.jpg`, where: '결의서', mime: 'image/jpeg', data: id + 'm' }] });
-  AI.completeWithFiles = async (_a, p) => JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => { const [map, meal] = [...s.matchAll(/<첨부 번호="(\d+)"/g)].map(m => Number(m[1]));
-    return { doc: i + 1, amount: i ? 66178 : 60089, checks: [{ title: '확인', level: 'pass' }], evidence: [{ file: map, kind: '길찾기 캡처', amount: 6089, round_trip: !i, count: true, level: 'pass' }, { file: meal, kind: '카드매출전표', amount: 54000, count: true, level: 'pass' }] }; }) });
-  try {
-    const [round, one] = await RV.reviewBatch({}, [item('a', '금회집행액 60,089'), item('b', '금회집행액 66,178')], { rules: '', rates: {} });
-    assert.equal(round.review.verdict, 'pass', JSON.stringify(round.review.checks)); assert.equal(round.review.evidenceSum, 60089);
-    assert.equal(one.review.verdict, 'pass', '편도 캡처는 왕복으로'); assert.equal(one.review.evidence[0].amount, 12178);
-  } finally { AI.completeWithFiles = real; }
-});
-
 test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글 이름', () => {
   assert.equal(RV.mask('카드 1234-5678-9012-3456 / 900101-1234567'), '카드 1234-****-****-3456 / 900101-*******');
   assert.deepEqual([RV.hasNumber('합계 1,230,000원', 1230000), RV.hasNumber('합계 1,230,000원', 230000), RV.hasNumber('11,230,000', 1230000), RV.hasNumber('합계 0원', 0), RV.hasNumber('합계 10원', 0)], [true, false, false, true, false]);
   assert.match(RV.commentText({ empName: '김회계', deptName: '회계팀', createDate: '2026-12-10 10:00:00', contents: '|>@empseq="1",name="홍길동"@<| 영수증 주세요' }), /김회계: @홍길동 영수증 주세요/);
 });
 
-test('결재 검토 묶음: 요청 횟수, 한도, 못 여는 첨부, 다른 문서의 첨부 번호', async () => {
-  const real = AI.completeWithFiles, calls = [];
-  const item = (id, n = 1) => ({ doc: { docId: id, docNo: id }, text: '금회집행액 1,000', refs: [], comments: [], unread: [], files: Array.from({ length: n }, (_, i) => ({ name: `${id}-${i}.png`, where: '결의서', mime: 'image/png', data: id })) });
-  const answer = (p, fileOf = no => no) => JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => ({ doc: i + 1, amount: 1000, checks: [{ title: '확인', level: 'pass' }], evidence: [...s.matchAll(/<첨부 번호="(\d+)"/g)].map(m => ({ file: fileOf(Number(m[1])), amount: 1000, count: true, level: 'pass' })) })) });
-  const run = async (items, fake) => { calls.length = 0; AI.completeWithFiles = async (_a, p, f) => { calls.push(f.length); return fake(p, f); }; return RV.reviewBatch({}, items, { rules: '', rates: {} }); };
+/** 가짜 AI: 읽기 질문엔 첨부마다 증빙을, 판정 질문엔 문서마다 판정을. 받은 질문 종류를 기록 */
+function fakeAI(read, judge = () => [{ title: '확인', level: 'pass', detail: '' }]) {
+  const asked = [];
+  AI.completeWithFiles = async (_a, p, files) => {
+    if (p.startsWith('아래 첨부마다')) { asked.push(`읽기 ${files.length}`); return JSON.stringify({ files: [...p.matchAll(/<첨부 번호="(\d+)" 이름="([^"]*)"/g)].map(m => ({ file: Number(m[1]), evidence: read(m[2]) })) }); }
+    asked.push('판정');
+    return JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => ({ doc: i + 1, checks: judge(s), summary: '요약', request: [] })) });
+  };
+  return asked;
+}
+const item = (id, text, names = [`${id}.png`]) => ({ doc: { docId: id, docNo: id }, text, refs: [], comments: [], unread: [], files: names.map(n => ({ name: n, where: '결의서', mime: 'image/png', data: id + n })) });
+
+test('결재 검토 묶음: 길찾기 캡처는 연료비를 유류비 증빙으로, 편도 한 장이면 두 배', async () => {
+  const real = AI.completeWithFiles;
   try {
-    assert.deepEqual((await run(['a', 'b', 'c'].map(x => item(x)), p => answer(p))).map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['b', 'pass'], ['c', 'pass']]);
-    assert.deepEqual(calls, [3], '세 문서와 첨부를 요청 하나로');
-    const over = await run(['a', 'b', 'c'].map(x => item(x)), () => { throw new Error('AI 호출 실패 (429): quota'); });
-    assert.ok(over.every(r => /429/.test(r.error.message))); assert.equal(calls.length, 1, '한도를 넘으면 다시 묻지 않음');
-    const bad = await run(['a', 'x'].map(x => item(x)), (p, f) => { if (f.some(y => y.data === 'x')) throw new Error('AI 호출 실패 (400): no pages'); return answer(p); });
-    assert.deepEqual(bad.map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['x', 'warning']], '못 여는 첨부는 그 문서에만 영향');
-    assert.match(bad[1].review.summary, /x-0\.png: AI 가 첨부를 열지 못했어요/);
-    const mixed = await run(['a', 'b'].map(x => item(x)), p => answer(p, () => 1));
-    assert.deepEqual(mixed.map(r => r.review.verdict), ['pass', 'warning'], '남의 첨부로는 증빙이 맞을 수 없음');
+    fakeAI(n => /길/.test(n) ? [{ kind: '길찾기 캡처', amount: n.includes('왕복') ? 6089 : n.includes('갈') ? 30752 : n.includes('올') ? 30725 : 6089, round_trip: n.includes('왕복'), currency: 'KRW' }] : [{ kind: '카드매출전표', amount: 54000, currency: 'KRW' }]);
+    const [round, one, both] = await RV.reviewBatch({}, [item('a', body(60089, [[['홍(임직원)', '54,000']], [['홍(임직원)', '6,089']]]), ['a식대.jpg', 'a길 왕복.png']),
+      item('b', body(66178, [[['홍(임직원)', '54,000']], [['홍(임직원)', '12,178']]]), ['b식대.jpg', 'b길.png']), item('c', body(61477, [[['홍(임직원)', '61,477']]]), ['c길 갈.png', 'c길 올.png'])], { rules: '', rates: {} });
+    assert.deepEqual(round.review.claims.map(c => c.how), ['same', 'same']);
+    assert.equal(one.review.evidence[1].amount, 12178); assert.deepEqual(one.review.claims.map(c => c.how), ['same', 'same'], '편도 캡처는 왕복으로');
+    assert.deepEqual(both.review.claims.map(c => [c.how, c.ev]), [['sum', [1, 2]]], '갈 때·올 때 편도 두 장은 한 번씩');
+  } finally { AI.completeWithFiles = real; }
+});
+
+test('결재 검토 묶음: 기준만 바뀌면 첨부는 다시 안 읽고 판정만, 요청 횟수·한도·못 여는 첨부', async () => {
+  const real = AI.completeWithFiles, t = body(1000, [[['가게', '1,000']]]);
+  try {
+    let asked = fakeAI(() => [{ kind: '카드매출전표', amount: 1000, currency: 'KRW' }]);
+    const items = ['a', 'b', 'c'].map(x => item(x, t));
+    assert.deepEqual((await RV.reviewBatch({}, items, { rules: '기준', rates: {} })).map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['b', 'pass'], ['c', 'pass']]);
+    assert.deepEqual(asked, ['읽기 3', '판정'], '세 문서의 첨부를 한 번에 읽고, 판정도 한 번');
+    asked = fakeAI(() => { throw new Error('다시 읽으면 안 됨'); }, () => [{ title: '새 기준', level: 'warn', detail: '' }]);
+    assert.deepEqual((await RV.reviewBatch({}, items, { rules: '새 기준', rates: {} })).map(r => r.review.verdict), ['warning', 'warning', 'warning']);
+    assert.deepEqual(asked, ['판정']);
+    AI.completeWithFiles = async () => { throw new Error('AI 호출 실패 (429): quota'); };
+    const over = await RV.reviewBatch({}, ['d', 'e'].map(x => item(x, t)), { rules: '', rates: {} });
+    assert.ok(over.every(r => /429/.test(r.error.message)));
+    asked = fakeAI(() => [{ kind: '카드매출전표', amount: 1000, currency: 'KRW' }]);
+    const open = AI.completeWithFiles; AI.completeWithFiles = async (a, p, f) => { if (f.some(y => y.data.startsWith('x'))) throw new Error('AI 호출 실패 (400): no pages'); return open(a, p, f); };
+    const bad = await RV.reviewBatch({}, ['f', 'x'].map(x => item(x, t)), { rules: '', rates: {} });
+    assert.deepEqual(bad.map(r => [r.doc.docId, r.review.verdict]), [['f', 'pass'], ['x', 'warning']], '못 여는 첨부는 그 문서에만 영향');
+    assert.match(bad[1].review.summary, /x\.png: AI 가 첨부를 열지 못했어요/);
   } finally { AI.completeWithFiles = real; }
   const fetched = global.fetch; let sent; global.fetch = async (_u, o) => { sent = JSON.parse(o.body); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }) }; };
   try { await AI.completeWithFiles({ provider: 'gemini', key: 'k' }, 'Q', [{ mime: 'image/png', data: 'x', label: '첨부 1' }, { mime: 'image/png', data: 'y' }]); } finally { global.fetch = fetched; }
   assert.deepEqual(sent.contents[0].parts.map(p => p.text || p.inline_data.data), ['첨부 1', 'x', 'y', 'Q'], '첨부 번호를 파일 바로 앞에');
-  assert.equal(RV.fitsBatch([], { ...item('a'), files: [{ data: 'x'.repeat(29e6) }] }), false);
-  assert.equal(RV.fitsBatch(Array(9).fill(item('a')), item('b')), true); assert.equal(RV.fitsBatch(Array(10).fill(item('a')), item('b')), false);
+  assert.equal(sent.generationConfig.temperature, 0, '같은 자료면 같은 답');
+  assert.equal(RV.fitsBatch([], { ...item('a', ''), files: [{ data: 'x'.repeat(29e6) }] }), false);
+  assert.equal(RV.fitsBatch(Array(9).fill(item('a', '')), item('b', '')), true); assert.equal(RV.fitsBatch(Array(10).fill(item('a', '')), item('b', '')), false);
 });
 
 test('교통비 최근 조회값: 높이 제한이 잘못 걸린 채 조회한 2~5종 값은 안 쓴다', () => {

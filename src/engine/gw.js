@@ -940,6 +940,7 @@ class Amaranth {
   /** 결재 문서 본문 HTML (문서 보기 API) */
   async apiDocHtml(docId, formId) {
     const data = await this.apiCall('/eap/eap111A19', { docId, formId }, 'UBA1010');
+    try { const d = require('path').join(__dirname, '..', '..', 'debug', 'review-docs'); if (require('fs').existsSync(d)) require('fs').writeFileSync(require('path').join(d, `api-${docId}.json`), JSON.stringify(data)); } catch (e) { /* TEMP 결재라인 찾기 */ }
     const html = String(((data || {}).docContents || {}).basicHtml || '') + String(((data || {}).docContents || {}).content || '');
     if (!html.trim()) throw new Error('문서 본문 없음');
     return html;

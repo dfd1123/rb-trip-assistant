@@ -162,7 +162,7 @@ async function completeWithFiles({ provider, model, key }, prompt, files, { time
   if (provider === 'openai') {
     if (files.some(f => f.mime === 'application/pdf')) throw new Error('OpenAI 로는 PDF 영수증을 읽지 못해요. 설정에서 Gemini 를 써 주세요.');
     const j = await post('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${key}` },
-      { model, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.flatMap(f => withLabel(f, { type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } }, text => ({ type: 'text', text })))] }] }, timeoutMs);
+      { model, temperature: 0, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.flatMap(f => withLabel(f, { type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } }, text => ({ type: 'text', text })))] }] }, timeoutMs);
     return j.choices[0].message.content;
   }
   const models = [model, ...(p.fallback || []).filter(m => m !== model)];
@@ -170,7 +170,7 @@ async function completeWithFiles({ provider, model, key }, prompt, files, { time
   for (const m of models) {
     try {
       const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { 'x-goog-api-key': key },
-        { contents: [{ parts: [...files.flatMap(f => withLabel(f, { inline_data: { mime_type: f.mime, data: f.data } }, text => ({ text }))), { text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } }, timeoutMs);
+        { contents: [{ parts: [...files.flatMap(f => withLabel(f, { inline_data: { mime_type: f.mime, data: f.data } }, text => ({ text }))), { text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } }, timeoutMs);   // 같은 자료면 같은 답이 나오게
       return geminiText(j);
     } catch (e) { last = e; if (!e.timeout && !/\((?:429|500|502|503|504)\)|aborted/.test(e.message)) throw e; }
   }

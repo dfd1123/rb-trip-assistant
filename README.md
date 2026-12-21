@@ -92,7 +92,8 @@ yarn dist:mac|dist:win|dist:linux   # app/ 으로 번들한 뒤 설치 파일 �
 src/main.js              창 관리, 화면 API, 작업(사람 확인 포함) 관리
 src/ui/                  화면 (React). app/ 틀·로그인·작업창, features/ 탭별 화면, components/ 같이 쓰는 부품, lib/ 요청·주소·폼·작업
 src/reviewView.js        결재 검토 탭에 얹는 그룹웨어 문서 창
-src/engine/review.js     결재 검토 기준과 판정
+src/engine/review.js     결재 검토: AI 가 증빙을 읽고 → 코드가 채주 줄과 맞춰 보고 → AI 가 검토 기준으로 판정
+src/engine/mslist.js     결재 검토 기준을 둔 Microsoft Lists 목록 읽기·쓰기 (앱 창 웹 로그인, .env 의 MS_RULES_URL)
 src/engine/rules.js      회사 규칙: 제목/조사, 예산과목 코드, 교통비 계산, 입력 검증, AI 프롬프트
 src/engine/quick.js      한 줄 메모 해석(날짜·시각·장소·교통편·동행자), 숙박·식대 규정 계산, 템플릿 문장
 src/engine/ai.js         개인 API 키로 문장 작성 (Claude/OpenAI/Gemini)
