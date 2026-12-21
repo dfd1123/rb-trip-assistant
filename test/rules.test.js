@@ -1560,6 +1560,14 @@ test('결재 검토 묶음: 기준만 바뀌면 첨부는 다시 안 읽고 판�
   try { const t0 = Date.now(); await Promise.all([1, 2, 3].map(() => AI.complete({ provider: 'gemini', key: 'k', paid: true }, 'Q'))); assert.ok(Date.now() - t0 < 1000, '유료 키는 간격 없이'); } finally { global.fetch = fetched; }
 });
 
+test('공유한 검토 결과 정리: 회계팀 차례가 지나면 지움', () => {
+  const ln = (n, s) => ({ user_name: n, doc_line_sts_nm: s });
+  assert.equal(R.pastAccounting([ln('홍길동', '승인'), ln('회계팀(전자결재용)', '대기'), ln('박대표', '대기')]), false, '회계팀 차례 전');
+  assert.equal(R.pastAccounting([ln('홍길동', '승인'), ln('회계팀(전자결재용)', '진행')]), false, '회계팀 차례');
+  assert.equal(R.pastAccounting([ln('홍길동', '승인'), ln('회계팀(전자결재용)', '승인'), ln('박대표', '대기')]), true, '회계팀 승인 뒤');
+  assert.equal(R.pastAccounting([ln('홍길동', '승인'), ln('박대표', '승인')]), true, '결재 끝');
+});
+
 test('검토 자료 지문: 결재 진행·파일 이름은 안 보고, 본문·영수증·댓글이 바뀌면 달라짐', () => {
   const base = { text: '본문', refs: [], comments: [], who: ['결재 홍(팀원)'], files: [{ name: 'KakaoTalk_1.jpg', data: 'AAA' }], unread: [] }, p = RV.printOf(base);
   assert.equal(RV.printOf({ ...base, line: ['결재 홍(팀원) 승인'] }), p, '누가 승인해도 그대로');

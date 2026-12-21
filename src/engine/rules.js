@@ -812,6 +812,9 @@ function parseVisitor(data, { today = new Date() } = {}) {
 const REVIEW_DEPT = '회계팀';
 const canReview = (dept, dev = false) => Boolean(dev) || String(dept || '').replace(/\s/g, '') === REVIEW_DEPT;
 
+/** 결재라인에 회계팀이 기다리는 칸이 없음 = 회계팀이 승인했거나 결재가 끝남 (공유한 검토 결과를 지울 때) */
+const pastAccounting = line => !line.some(l => String(l.user_name || '').includes(REVIEW_DEPT) && /대기|진행|보류/.test(l.doc_line_sts_nm || ''));
+
 /** AI 검토 대상 양식: 지출결의서류와 계정대체 */
 const isReviewForm = form => /결의서|계정\s*대체/.test(String(form || ''));
 
@@ -823,7 +826,7 @@ function pendingNotice(seen, { team, rows }) {
   return { docId: one ? d.docId : '', title: one ? '📥 새 결재 요청이 왔어요' : `📥 새 결재 요청이 ${fresh.length}건 왔어요`, body: `${d.title}${one ? '' : ` 외 ${fresh.length - 1}건`}\n${[d.dept, d.user].filter(Boolean).join(' · ')}` };
 }
 
-module.exports = { parseMinutes, canReview, isReviewForm, pendingNotice,
+module.exports = { parseMinutes, canReview, pastAccounting, isReviewForm, pendingNotice,
   claimable,
   VISITOR_FORM, VISITOR_RECIPIENTS, VISITOR_AREAS, VISITOR_SHOOTS, VISITOR_LINES, visitorTitle, visitorUrgent, parseVisitor,
   NO_VAT, RECEIPT_KINDS, NO_VAT_KINDS, placeTokens, AMBIGUOUS_PLACES,

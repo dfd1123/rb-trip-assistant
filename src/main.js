@@ -484,8 +484,8 @@ async function sharedResults(basis, pending) {
       return {
         get: async (docId, print) => { const r = rows.find(x => x.docId === docId && x.print === print && x.basis === basis); return r ? MS.readResult(env, url, r.id) : null; },
         put: async (docId, print, review) => { const r = rows.find(x => x.docId === docId), id = await MS.writeResult(env, url, { id: r?.id, docId, print, basis, result: review }); if (r) Object.assign(r, { print, basis }); else rows.unshift({ id, docId, print, basis }); },
-        // 결재가 끝난(더 기다리는 사람이 없는) 문서 줄은 지움. 내 미결에 있는 문서는 아직 진행 중
-        tidy: async lineOf => { for (const r of rows.filter(x => !pending.has(x.docId))) { const line = await lineOf(r.docId).catch(() => null); if (line?.length && !line.some(l => /대기|진행|보류/.test(l.doc_line_sts_nm || ''))) await MS.deleteResult(env, url, r.id); } },
+        // 회계팀 차례가 지난 문서 줄은 지움. 내 미결에 있는 문서는 아직 회계팀 차례
+        tidy: async lineOf => { for (const r of rows.filter(x => !pending.has(x.docId))) { const line = await lineOf(r.docId).catch(() => null); if (line && R.pastAccounting(line)) await MS.deleteResult(env, url, r.id); } },
       };
     });
   } catch (e) { devLog(`[list] 검토 결과 공유 안 함: ${e.message}`); return null; }
