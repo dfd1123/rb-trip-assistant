@@ -59,3 +59,39 @@ test('로그인 풀림·권한 없음은 login, 다른 오류는 SharePoint 메�
   const err = async () => ({ ok: false, status: 400, json: async () => ({ 'odata.error': { message: { value: '열이 없어요\n자세히' } } }) });
   await assert.rejects(M.readRules({ fetch: err }, URL), /목록을 읽지 못했어요: 열이 없어요$/);
 });
+
+test('검토 결과 공유: 결과 목록을 만들고 기준 목록과 같은 사람에게 공유, 줄 쓰기·읽기·지우기', async () => {
+  const sent = [], lists = { 'List 1': { roles: [{ PrincipalId: 7, RoleDefinitionBindings: [{ Id: 3 }] }], unique: true }, };
+  let next = 1; const items = [];
+  const fetch = async (u, o = {}) => {
+    const m = o.headers?.['X-HTTP-Method'] || o.method || 'GET', path = decodeURIComponent(u.split('/_api/')[1]), body = o.body && JSON.parse(o.body);
+    sent.push(`${m} ${path.split('?')[0]}`);
+    const ok = j => ({ ok: true, status: j ? 200 : 204, json: async () => j }), name = (/Lists\/([^']+)'/.exec(path) || [])[1], l = lists[name];
+    if (path === 'contextinfo') return ok({ FormDigestValue: 'D' });
+    if (path === 'web/lists') { lists[body.Title] = { roles: [{ PrincipalId: 1, RoleDefinitionBindings: [{ Id: 5 }] }], unique: false }; return ok({}); }
+    if (path.startsWith('web/GetList(@u)?')) return l ? ok(path.includes('HasUnique') ? { HasUniqueRoleAssignments: l.unique } : {}) : { ok: false, status: 404, json: async () => ({}) };
+    if (path.startsWith('web/GetList(@u)/RoleAssignments?')) return ok({ value: l.roles });
+    if (path.startsWith('web/GetList(@u)/breakroleinheritance')) { l.unique = true; return ok({}); }
+    if (path.startsWith('web/GetList(@u)/roleassignments/addroleassignment')) { const [, p, r] = /principalid=(\d+),roledefid=(\d+)/.exec(path); l.roles.push({ PrincipalId: +p, RoleDefinitionBindings: [{ Id: +r }] }); return ok({}); }
+    if (path.startsWith('web/GetList(@u)/fields/CreateFieldAsXml')) return ok({});
+    if (path.startsWith('web/GetList(@u)/items?')) return m === 'POST' ? (items.push({ Id: next, ...body }), ok({ Id: next++ })) : ok({ value: [...items].reverse() });
+    const id = Number((/items\((\d+)\)/.exec(path) || [])[1]), at = items.findIndex(i => i.Id === id);
+    if (m === 'GET') return ok({ Result: items[at].Result });
+    if (m === 'DELETE') items.splice(at, 1); else Object.assign(items[at], body);
+    return ok(null);
+  };
+  const env = { fetch };
+  assert.equal(M.resultsUrl(URL), 'https://co-my.sharepoint.com/personal/kim_co_com/Lists/ReviewResults');
+  await M.ensureResults(env, URL);
+  assert.ok(lists.ReviewResults, '없으면 만듦');
+  assert.equal(sent.filter(s => s.includes('CreateFieldAsXml')).length, 3);
+  assert.deepEqual(lists.ReviewResults.roles.map(r => r.PrincipalId), [1, 7], '기준 목록을 공유받은 사람도 씀');
+  sent.length = 0; await M.ensureResults(env, URL);
+  assert.ok(!sent.some(s => /web\/lists|CreateField|addroleassignment|breakroleinheritance|contextinfo/.test(s)), '있고 공유도 같으면 아무것도 안 씀');
+  const id = await M.writeResult(env, URL, { docId: '1001', print: 'p1', basis: 'b', result: { verdict: 'pass' } });
+  assert.deepEqual(await M.readResults(env, URL), [{ id, docId: '1001', print: 'p1', basis: 'b' }]);
+  await M.writeResult(env, URL, { id, docId: '1001', print: 'p2', basis: 'b', result: { verdict: 'warning' } });
+  assert.deepEqual(await M.readResult(env, URL, id), { verdict: 'warning' }, '같은 문서는 고침');
+  await M.deleteResult(env, URL, id);
+  assert.deepEqual(await M.readResults(env, URL), []);
+});

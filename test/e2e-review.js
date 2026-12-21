@@ -43,8 +43,10 @@ app.whenReady().then(async () => {
       R1: { html: '<p>품의금액 5,000</p>', files: [{ sn: 'F1', name: '영수증', ext: 'jpg' }] },
       2: { html: '<p>금회집행액 30,000</p>', files: [{ sn: 'F2', name: '전표', ext: 'pdf' }, { sn: 'F3', name: '내역', ext: 'hwp' }, { sn: 'F2B', name: '전표 사본', ext: 'pdf' }] },
       3: { html: '<p>금회집행액 30,000</p>' },
-      4: { html: '<p>금회집행액 1</p>' } }, files: { F1: b64('r1'), F2: b64('r2'), F2B: b64('r2') } });
-    // 가짜 AI: 읽기엔 첨부마다 증빙, 판정엔 문서마다 답. 4 는 묶음에서는 빠뜨리고, 혼자 물어도 엉뚱한 답
+      4: { html: '<p>금회집행액 1</p>' },
+    },
+      files: { F1: b64('r1'), F2: b64('r2'), F2B: b64('r2') } });
+    // 가짜 AI: 읽기엔 첨부마다 증빙, 판정엔 문서마다 답. 4 는 물을 때마다 엉뚱한 답
     const asked = [];
     AI.completeWithFiles = async (_ai, p, files) => { asked.push(p);
       if (p.startsWith('아래 첨부마다')) return JSON.stringify({ files: [...p.matchAll(/<첨부 번호="(\d+)"/g)].map(([, no]) => ({ file: Number(no),
@@ -52,10 +54,18 @@ app.whenReady().then(async () => {
       const documents = p.split('<문서 번호="').slice(1).map(s => { const id = /시험팀-26-12-000(\d)/.exec(s)[1];
         return id === '4' ? null : { doc: Number(/^\d+/.exec(s)[0]), checks: [{ title: '예산과목', level: 'pass', detail: '맞음' }], summary: '확인했어요.', request: [], confidence: 0.8 }; });
       return JSON.stringify({ documents: documents.filter(Boolean) }); };
-    const reviews = {}, runReview = (ids, send = () => {}) => runner.runReviewDocs(env, { docs: ids.map(id => ({ docId: id, formId: '7', docNo: `시험팀-26-12-000${id}`, title: '시험' })), ai: {}, rules: Review.DEFAULT_RULES, rates: { lunch: 15000 },
+    const reviews = {}, runReview = (ids, send = () => {}, ai = { provider: 'anthropic', paid: true }) => runner.runReviewDocs(env, { docs: ids.map(id => ({ docId: id, formId: '7', docNo: `시험팀-26-12-000${id}`, title: '시험' })), ai, rules: Review.DEFAULT_RULES, rates: { lunch: 15000 },
       onDoc: d => { if (d.state === 'done') reviews[d.docId] = { ...reviews[d.docId], ...d.review, by: '가짜 AI', reviewedAt: new Date().toISOString() }; if (d.state === 'error') reviews[d.docId] = { error: d.error }; send({ ...d, review: reviews[d.docId] }); } });
     assert.deepEqual(await runReview(['1', '2', '4']), { total: 3, failed: 1 }, '한 문서가 실패해도 나머지는 계속');
-    assert.equal(asked.length, 3, '첨부는 한 번에 읽고, 판정도 한 번에, 답이 빠진 문서만 다시 판정');
+    assert.equal(asked.filter(p => p.startsWith('아래 첨부마다')).length, 2, '첨부 읽기도 문서마다 따로 (결재 검토는 결제한 키만 씀)');
+    { // 다른 PC 가 같은 자료로 검토해 둔 결과가 있으면 AI 를 부르지 않음. 결재가 끝난 문서 줄은 정리
+      const n = asked.length, done = [], seen = []; let tidied;
+      const shared = { get: async (docId, print) => { seen.push(print); return docId === '1' ? { verdict: 'pass', checks: [], by: '다른 PC' } : null; }, tidy: async lineOf => { tidied = await lineOf('2'); } };
+      await runner.runReviewDocs(env, { docs: [{ docId: '1', formId: '7', docNo: '시험팀-26-12-0001' }], ai: { provider: 'anthropic', paid: true }, rules: '', rates: {}, shared, onDoc: d => d.state === 'done' && done.push(d) });
+      assert.equal(asked.length, n, '같은 자료면 AI 를 안 부름');
+      assert.deepEqual([done[0].shared, done[0].review.by], [true, '다른 PC']); assert.match(seen[0], /^[0-9a-f]{40}$/);
+      assert.ok(Array.isArray(tidied), '끝난 문서 정리에 결재라인을 읽음');
+    }
     const judged = asked.find(p => p.includes('<문서 번호="'));
     assert.deepEqual(reviews[1].claims.map(c => [c.vendor, c.amount, c.how]), [['우체국', 4700, 'same']], '채주 줄과 증빙을 맞춤');
     assert.equal(reviews[1].verdict, 'pass', JSON.stringify(reviews[1]));

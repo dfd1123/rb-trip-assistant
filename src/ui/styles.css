@@ -112,6 +112,7 @@ em.est{flex:none;font-style:normal;font-size:11px;color:var(--muted);border:1px 
 #jobSpin{display:none;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent,#2563eb);border-radius:50%;animation:spin .8s linear infinite;margin-left:8px;flex:none}
 #jobSpin.on{display:inline-block}
 @keyframes spin{to{transform:rotate(360deg)}}
+.btn-spin{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-2px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
 .re-icon{display:block;flex:none} .btn .re-icon{display:inline-block;vertical-align:-2px} .re-icon.on{animation:spin .9s linear infinite}
 #jobPanel header{position:static;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-radius:12px 12px 0 0}
 #jobLog{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;padding:10px 16px;margin:0;color:#374151}

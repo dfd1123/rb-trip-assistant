@@ -8,9 +8,10 @@ import { baseName, won, DONE, REJECTED, stWord, pad2 } from '../lib/format';
 import { folds, setFold, focusTo, hist, act } from '../lib/ui';
 
 /** 버튼. primary 는 작업이 도는 동안 잠긴다 (창 안의 버튼은 안 잠김) */
-export function Btn({ primary, small, danger, glow, className = '', disabled, type = 'button', ...p }) {
+/** busy: 처리 중이면 버튼에 스피너를 띄우고 다시 못 누르게 */
+export function Btn({ primary, small, danger, glow, className = '', disabled, busy, type = 'button', children, ...p }) {
   const lock = jobUi.use(s => s.lock), inDialog = useInDialog();
-  return <button type={type} disabled={disabled || (primary && lock && !inDialog)} className={['btn', small && 'small', danger && 'danger', primary && 'primary', glow && 'glow', className].filter(Boolean).join(' ')} {...p} />;
+  return <button type={type} disabled={disabled || busy || (primary && lock && !inDialog)} aria-busy={busy || undefined} className={['btn', small && 'small', danger && 'danger', primary && 'primary', glow && 'glow', className].filter(Boolean).join(' ')} {...p}>{busy && <span className="btn-spin" aria-hidden="true" />}{children}</button>;
 }
 /** 새로고침 아이콘. on: 읽는 동안 돎 */
 export const RefreshIcon = ({ on, size = 16 }) => <svg className={`re-icon${on ? ' on' : ''}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>;

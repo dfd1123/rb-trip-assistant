@@ -46,7 +46,7 @@ function Evidence({ r }) {
     <p className="sub">결의 금액 {r.amount == null ? '확인 안 됨' : won(r.amount)}{r.approved != null && ` · 품의 금액 ${won(r.approved)}`}</p>
     {cl.length > 0 && <table id="rvClaims"><thead><tr><th>청구 줄</th><th className="n">청구액</th><th>맞는 증빙</th></tr></thead><tbody>{cl.map(c => <tr key={c.no}>
       <td><b>{c.vendor}</b><br /><span className="sub">{c.no}{c.memo && ` · ${c.memo}`}</span></td><td className="n">{c.amount == null ? '못 읽음' : won(c.amount)}</td>
-      <td><span className={`rv-v ${c.how === 'none' ? 'warn' : 'pass'}`}>{c.howText}</span>{c.ev.length > 0 && <><br /><span className="sub">{c.ev.map(id => `증빙 ${id}`).join(' + ')}</span></>}
+      <td><span className={`rv-v ${/none|near/.test(c.how) ? 'warn' : 'pass'}`}>{c.howText}</span>{c.ev.length > 0 && <><br /><span className="sub">{c.ev.map(id => `증빙 ${id}`).join(' + ')}</span></>}
         {c.meal && <><br /><span className="sub">식대 {c.meal.kinds.join('·')} {c.meal.people}명 한도 {won(c.meal.limit)}{c.amount > c.meal.limit && ` · ${won(c.amount - c.meal.limit)} 넘음`}</span></>}</td></tr>)}</tbody></table>}
     {ev.length ? <table><thead><tr><th>증빙</th><th>사용처 · 일시</th><th className="n">금액</th><th>대사</th></tr></thead><tbody>{ev.map(e => <tr key={e.id}>
       <td><b>증빙 {e.id} · {e.name}</b><br /><span className="sub">{e.where} · {e.kind}</span></td><td>{e.desc}</td>
@@ -77,9 +77,10 @@ const errBox = m => openDialog(({ close }) => <Modal id="cfmModal" title="검토
   foot={<Btn primary id="rvErrOk" onClick={() => close()}>확인</Btn>}><p style={{ margin: 0, lineHeight: 1.6 }}>{m}</p></Modal>);
 function RulesDialog({ close }) {
   const { register, handleSubmit, reset } = useForm({ defaultValues: { rules: getData().rules } }), { rulesNote } = useData();
-  const pull = () => pullRules().then(rules => reset({ rules }), e => errBox(e.message));
+  const pull = () => pullRules().then(rules => reset({ rules }), e => errBox(e.message)), [saving, setSaving] = useState(false);
+  const save = handleSubmit(v => { setSaving(true); return saveRules(v.rules).then(() => close(), e => { setSaving(false); errBox(e.message); }); });
   return <Modal id="rvRulesModal" title="검토 기준" width={720} xId="rvRX" onX={() => close()} footStyle={{ justifyContent: 'flex-end' }}
-    foot={<Btn primary id="rvRSave" onClick={handleSubmit(v => saveRules(v.rules).then(() => close(), e => errBox(e.message)))}>기준 저장</Btn>}>
+    foot={<Btn primary id="rvRSave" busy={saving} onClick={save}>{saving ? '저장 중' : '기준 저장'}</Btn>}>
     <p className="sub" style={{ margin: '0 0 10px' }}>앱이 청구 줄과 증빙의 금액을 맞춰 보고, AI 가 그 결과와 결의서를 이 기준으로 판정해요. 금액 규칙도 여기 적은 대로 따라요. 줄 끝에 (반려)나 (확인 필요)를 적으면 어겼을 때 그 수준으로 판정해요. 비우고 저장하면 처음 기준으로 돌아가요. 기준을 바꾸면 미결 결의서를 모두 새로 검토해요. 기준은 회계팀이 함께 쓰는 Microsoft Lists 목록에 저장돼요.</p>
     {rulesNote && <p className="sub" id="rvRNote" style={{ margin: '0 0 10px', color: 'var(--warn)' }}>{rulesNote} <Btn small id="rvRLogin" onClick={pull}>목록 다시 연결</Btn></p>}<textarea id="rvRText" aria-label="검토 기준" {...register('rules')} /></Modal>;
 }

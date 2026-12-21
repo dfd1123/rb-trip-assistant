@@ -49,6 +49,9 @@ module.exports = {
     await t.click('#rvRules'); await t.set('#rvRText', '더 엄한 기준'); t.jobs['review-run'] = { running: true }; await t.click('#rvRSave'); await t.settle(); await t.snap('기준이 바뀌면 전부 새로 검토');
     if (t.job().kind !== 'review-run' || t.job().state !== 'running') throw new Error('기준이 바뀌었는데 다시 검토하지 않음');
     t.emit('review-logout'); await t.settle(); await t.snap('자동 로그아웃'); await t.click('#rvLogin'); await t.settle(); await t.snap('다시 로그인하면 그 문서');
+    await t.click('nav [data-tab=settings]'); await t.set('#s_rv_key', 'sk-ant-test'); await t.click('#btnRvSave'); await t.snap('회계팀은 결재 검토 키 칸이 보이고 저장됨');
+    await t.click('nav [data-tab=review]'); await t.settle();
     allowed = false; await t.click('#rvReload'); await t.snap('회계팀이 아니면 숨김');
+    await t.click('nav [data-tab=settings]'); await t.snap('회계팀이 아니면 결재 검토 키 칸도 없음');
   },
 };

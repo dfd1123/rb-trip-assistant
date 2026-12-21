@@ -41,7 +41,7 @@ window.fetch=async(url,opt)=>{ const u=String(url);
     return new Response(JSON.stringify({resultCode:200,resultData:{list:{list:docs,totalCount:docs.length}}}),{status:200,headers:{'Content-Type':'application/json'}}); }
   const ok=d=>new Response(JSON.stringify({resultCode:0,resultData:d}),{status:200,headers:{'Content-Type':'application/json'}});
   if(u.endsWith('/gw/gw999A03')) return ok([{name:'미결문서',menuNo:'1001000',childCount:0,originMenuNo:null},{name:'기결문서',menuNo:'1001100',childCount:0,originMenuNo:null}]);
-  if(['eap111A15','eap110A90','gw026A03','ecm001A03'].includes(u.split('/').pop())||(u.endsWith('/eap/eap111A19')&&!localStorage.docs)){   // 결재 검토용 (setReview)
+  if(['eap111A15','eap110A90','eap126A05','gw026A03','ecm001A03'].includes(u.split('/').pop())||(u.endsWith('/eap/eap111A19')&&!localStorage.docs)){   // 결재 검토용 (setReview)
     const f=opt.body instanceof FormData, id=f?opt.body.get('fileSn'):(b=>b.docId||b.moduleSeq)(JSON.parse(opt.body)), r=await realFetch('/review?kind='+u.split('/').pop()+'&id='+encodeURIComponent(id)).then(r=>r.json());
     if(f) return r==null?new Response('{"resultCode":500}',{status:200,headers:{'Content-Type':'application/json'}}):new Response(Uint8Array.from(atob(r),c=>c.charCodeAt(0)),{status:200,headers:{'Content-Type':'application/octet-stream'}});
     return ok(r); }
@@ -256,7 +256,7 @@ function start(port = 0) {
     if (req.url.startsWith('/review?')) {
       const q = new URL(req.url, 'http://x').searchParams, id = q.get('id'), d = review.docs[id] || {};
       return send(JSON.stringify({ eap111A19: { docContents: { basicHtml: d.html || '' } }, eap111A15: { resultList: (d.refs || []).map(r => ({ docId: r, formId: '9', docTitle: '품의 ' + r })) },
-        eap110A90: { list: (d.files || []).map(f => ({ fileKey: f.sn, dispFileNm: f.name, fileExtsn: f.ext })) }, gw026A03: { commentList: d.comments || [] }, ecm001A03: review.files[id] ?? null }[q.get('kind')]), 'application/json');
+        eap110A90: { list: (d.files || []).map(f => ({ fileKey: f.sn, dispFileNm: f.name, fileExtsn: f.ext })) }, gw026A03: { commentList: d.comments || [] }, eap126A05: d.line || [{ act_nm: '결재', user_name: '이정호', duty_name: '대표이사', doc_line_sts_nm: '대기' }], ecm001A03: review.files[id] ?? null }[q.get('kind')]), 'application/json');
     }
     if (req.url.endsWith('/empPic/thum_p1')) return send(fs.readFileSync(path.join(__dirname, '../../src/ui/public/favicon.png')), 'application/octet-stream');
     if (req.url === '/pending') return send(JSON.stringify(pending), 'application/json');

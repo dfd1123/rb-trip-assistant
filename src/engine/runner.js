@@ -579,19 +579,24 @@ async function runReviewList(env) {
 }
 
 /** 문서 자료를 모아 되도록 요청 하나로 AI 검토. 한 문서가 실패해도 나머지는 계속 */
-async function runReviewDocs(env, { docs, ai, rules, rates, onDoc }) {
+/** shared: 다른 PC 가 올린 결과 { get, tidy } 또는 null. 올리기는 부르는 쪽이 onDoc 의 print 로 */
+async function runReviewDocs(env, { docs, ai, rules, rates, saved, onSaved = () => {}, onDoc, shared = null }) {
   let usd; const usdRate = env.fxKey ? () => usd ||= require('./fx').usdRate(env.fxKey, { fetch: env.fetch }).then(r => r.rate) : null;
-  const { readDoc, reviewBatch, fitsBatch } = require('./review');
+  const { readDoc, printOf, reviewBatch } = require('./review');
   const gw = new Amaranth({ win: env.gwWindow(), baseUrl: env.cfg.baseUrl, ui: env.ui, log: env.log, debugDir: env.debugDir, creds: env.creds });
   if (!R.canReview(await gw.apiMyDept(), env.dev)) throw new Error('회계팀만 쓸 수 있어요.');
-  let failed = 0, timer, batch = [], quota = null; const open = new Set();
+  let failed = 0, timer, quota = null; const open = new Set();
   // 사람이 다른 작업을 시키면 AI 답을 기다리지 않고 바로 비켜 줌 (읽던 문서는 다음에 다시)
   const stopped = new Promise((_, no) => { timer = setInterval(() => { if (env.ui.cancelled) no(Object.assign(new Error('취소했어요.'), { cancelled: true })); }, 300); }); stopped.catch(() => {});
-  const end = (docId, r) => { open.delete(docId); if (r.error) failed++; onDoc(r.error ? { docId, state: 'error', error: r.error.message } : { docId, state: 'done', review: r.review }); };
-  const flush = async () => {
-    const items = batch; batch = []; if (!items.length) return;
-    for (const r of await Promise.race([reviewBatch(ai, items, { rules, rates, usdRate, log: env.log }), stopped])) { end(r.doc.docId, r); if (r.error && /\(429\)/.test(r.error.message)) quota = r.error; }
+  const prints = new Map();
+  const end = (docId, r) => { open.delete(docId); if (r.error) failed++; onDoc(r.error ? { docId, state: 'error', error: r.error.message } : { docId, state: 'done', review: r.review, print: prints.get(docId), shared: Boolean(r.shared) }); };
+  const ask = async items => {
+    try { for (const r of await Promise.race([reviewBatch(ai, items, { rules, rates, usdRate, saved, log: env.log }), stopped])) { end(r.doc.docId, r); if (r.error && /\(429\)/.test(r.error.message)) quota = r.error; } }
+    finally { onSaved(); }
   };
+  // 결재 검토는 결제한 키만 써서 문서마다 따로, 4건씩 동시에
+  const running = new Set();
+  const alone = item => { const p = ask([item]); running.add(p); p.catch(() => {}).finally(() => running.delete(p)); };
   try {
     for (const [i, d] of docs.entries()) {
       if (quota) { end(d.docId, { error: quota }); continue; }   // 한도를 다 썼으면 남은 문서는 묻지 않음
@@ -599,10 +604,13 @@ async function runReviewDocs(env, { docs, ai, rules, rates, onDoc }) {
       open.add(d.docId); onDoc({ docId: d.docId, state: 'run' });
       let item; try { item = await Promise.race([readDoc(gw, ai, d), stopped]); }
       catch (e) { if (e.cancelled || /로그인 세션 없음/.test(e.message)) throw e; end(d.docId, { error: e }); continue; }
-      if (!fitsBatch(batch, item)) await flush();
-      if (quota) end(d.docId, { error: quota }); else batch.push(item);
+      prints.set(d.docId, printOf(item));
+      const got = shared && await shared.get(d.docId, prints.get(d.docId)).catch(() => null);
+      if (got) { env.log(`${d.docNo || d.docId}: 다른 PC 의 검토 결과를 씀 (자료가 같음)`); end(d.docId, { review: got, shared: true }); continue; }
+      alone(item); if (running.size >= 4) await Promise.race(running);
     }
-    await flush();
+    await Promise.all(running);
+    if (shared) await shared.tidy(id => gw.apiDocLine(id)).catch(e => env.log(`검토 결과 정리 실패: ${e.message}`));
   } catch (e) { for (const docId of open) onDoc({ docId, state: 'stop' }); throw e; }
   finally { clearInterval(timer); }
   return { total: docs.length, failed };

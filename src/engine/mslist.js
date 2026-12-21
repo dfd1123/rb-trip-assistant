@@ -41,12 +41,17 @@ function fromRows(rows) {
 /** 목록의 기준 글. 비어 있으면 '' (= 앱의 처음 기준) */
 const readRules = async ({ fetch }, url) => fromRows((await items(fetch, url)).map(i => [i.Id, i.Title, i.Rule]));
 
+/** 쓰기 요청. SharePoint 는 쓰기마다 폼 다이제스트가 필요함 */
+async function poster(fetch, url) {
+  const { api } = listOf(url), digest = await digestOf(fetch, url);
+  if (!digest) throw needLogin();
+  return (p, body, h = {}) => call(fetch, api(p), { method: 'POST', headers: { accept: J, 'content-type': J, 'X-RequestDigest': digest, ...h }, body: body ? JSON.stringify(body) : undefined });
+}
+const note = name => ({ parameters: { SchemaXml: `<Field Type="Note" Name="${name}" StaticName="${name}" DisplayName="${name}" RichText="FALSE" NumLines="3" />`, Options: 8 } });
+
 /** 바뀐 줄만 고치고, 모자라면 더하고, 남으면 지움. 처음이면 검토 기준 열부터 만듦 */
 async function writeRules({ fetch }, url, text) {
-  const { site, api } = listOf(url);
-  const digest = (await call(fetch, `${site}/_api/contextinfo`, { method: 'POST', headers: { accept: J } })).FormDigestValue;
-  if (!digest) throw needLogin();
-  const post = (p, body, h = {}) => call(fetch, api(p), { method: 'POST', headers: { accept: J, 'content-type': J, 'X-RequestDigest': digest, ...h }, body: body ? JSON.stringify(body) : undefined });
+  const { api } = listOf(url), post = await poster(fetch, url);
   const fields = (await call(fetch, api('/fields', "&$filter=InternalName eq 'Rule'&$select=InternalName"), { headers: { accept: J } })).value || [];
   if (!fields.length) {
     await post('/fields/CreateFieldAsXml', { parameters: { SchemaXml: '<Field Type="Note" Name="Rule" StaticName="Rule" DisplayName="검토 기준" RichText="FALSE" NumLines="3" />', Options: 8 } });   // 8: 기본 보기에 넣기
@@ -65,4 +70,41 @@ async function writeRules({ fetch }, url, text) {
   }
 }
 
-module.exports = { listOf, readRules, writeRules, toRows, fromRows };
+// 검토 결과 공유: 기준 목록 옆 ReviewResults 에 문서마다 한 줄 (제목 = 문서 번호). 지문이 같으면 다른 PC 가 AI 없이 씀
+const resultsUrl = url => { const u = new URL(url), m = /^(.*?)\/Lists\//i.exec(decodeURIComponent(u.pathname)); return `${u.origin}${m[1]}/Lists/ReviewResults`; };
+
+/** 결과 목록이 없으면 만들고(목록 주인만 됨), 공유는 기준 목록과 같게 맞춤. 주인이 아니면 권한 맞추기는 건너뜀 */
+async function ensureResults({ fetch }, url) {
+  const to = resultsUrl(url), { api } = listOf(to), rules = listOf(url);
+  if ((await fetch(api(''), { headers: { accept: J } })).status === 404) {
+    await call(fetch, `${rules.site}/_api/web/lists`, { method: 'POST', headers: { accept: J, 'content-type': J, 'X-RequestDigest': await digestOf(fetch, url) }, body: JSON.stringify({ BaseTemplate: 100, Title: 'ReviewResults', Description: '와니의 결재 도우미가 쓰는 AI 결재 검토 결과 (고치지 마세요)' }) });
+    const add = await poster(fetch, to);
+    for (const f of ['Print', 'Basis', 'Result']) await add('/fields/CreateFieldAsXml', note(f));
+  }
+  await samePeople(fetch, url, to).catch(() => {});
+}
+const digestOf = async (fetch, url) => (await call(fetch, `${listOf(url).site}/_api/contextinfo`, { method: 'POST', headers: { accept: J } })).FormDigestValue;
+/** 기준 목록을 공유받은 사람(편집 권한)이 결과 목록도 쓰게. 기준 목록에 새로 공유하면 다음 실행 때 따라옴 */
+async function samePeople(fetch, url, to) {
+  const get = (u, p, q = '') => call(fetch, listOf(u).api(p, q), { headers: { accept: J } });
+  const want = (await get(url, '/RoleAssignments', '&$expand=RoleDefinitionBindings')).value || [];
+  const have = new Set(((await get(to, '/RoleAssignments', '&$expand=RoleDefinitionBindings')).value || []).flatMap(a => (a.RoleDefinitionBindings || []).map(r => `${a.PrincipalId}/${r.Id}`)));
+  const missing = want.flatMap(a => (a.RoleDefinitionBindings || []).map(r => [a.PrincipalId, r.Id])).filter(([p, r]) => !have.has(`${p}/${r}`));
+  if (!missing.length) return;   // 이미 같으면 아무것도 안 씀
+  const post = await poster(fetch, to);
+  if (!(await get(to, '', '&$select=HasUniqueRoleAssignments')).HasUniqueRoleAssignments) await post('/breakroleinheritance(copyRoleAssignments=true,clearSubscopes=true)');
+  for (const [p, r] of missing) await post(`/roleassignments/addroleassignment(principalid=${p},roledefid=${r})`);
+}
+/** [{ id, docId, print, basis }] 최근 것부터. 판정 글(Result)은 쓸 때만 따로 받음 */
+const readResults = async ({ fetch }, url) => ((await call(fetch, listOf(resultsUrl(url)).api('/items', '&$select=Id,Title,Print,Basis&$orderby=Id desc&$top=2000'), { headers: { accept: J } })).value || [])
+  .map(i => ({ id: i.Id, docId: String(i.Title || ''), print: i.Print || '', basis: i.Basis || '' }));   // ponytail: 최근 2000건만, 결재 끝난 줄은 지우므로 넘칠 일 없음
+const readResult = async ({ fetch }, url, id) => JSON.parse((await call(fetch, listOf(resultsUrl(url)).api(`/items(${id})`, '&$select=Result'), { headers: { accept: J } })).Result || 'null');
+/** 있으면 고치고 없으면 더함. 새 줄의 번호를 돌려줌 */
+async function writeResult({ fetch }, url, { id, docId, print, basis, result }) {
+  const post = await poster(fetch, resultsUrl(url)), body = { Title: docId, Print: print, Basis: basis, Result: JSON.stringify(result) };
+  if (id) { await post(`/items(${id})`, body, { 'X-HTTP-Method': 'MERGE', 'IF-MATCH': '*' }); return id; }
+  return (await post('/items', body)).Id;
+}
+const deleteResult = async ({ fetch }, url, id) => (await poster(fetch, resultsUrl(url)))(`/items(${id})`, null, { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+
+module.exports = { listOf, readRules, writeRules, toRows, fromRows, resultsUrl, ensureResults, readResults, readResult, writeResult, deleteResult };

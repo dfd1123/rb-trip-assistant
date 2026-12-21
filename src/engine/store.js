@@ -16,6 +16,11 @@ const DEFAULT_CONFIG = {
   defaultOrigin: '세종특별자치시 집현동 1095',   // 교통비 조회 출발지 기본값 (설정에서 바꿀 수 있음)
   rates: { lodgingPerNight: 70000, breakfast: 8000, lunch: 15000, dinner: 15000, fareMargin: 20000, uberUsdPerDay: 70, lodgingExec: 350000 },   // uberUsdPerDay: 해외 현지교통(우버) 1일 예상 USD   // 국내 출장 규정 (fareMargin: 자차·대중교통 신청 교통비에 더하는 여유분)
   aiProvider: '',          // '' | anthropic | openai | gemini
+  aiPaid: false,           // 개인 Gemini 키가 유료 등급이면 요청 간격을 안 벌림
+  reviewProvider: 'anthropic',   // 결재 검토 AI: anthropic | gemini(결제한 키) | openai
+  reviewKeyEnc: '',        // 결재 검토 전용 API 키 (회계 자료는 회사 API 계정으로만)
+  reviewKeyFor: '',        // 그 키를 넣은 AI (다른 AI 로 바꾸면 그 키는 안 보냄)
+  reviewModel: '',
   aiModel: '',
   aiKeyEnc: '',            // OS 보안 저장소로 암호화된 개인 API 키
   gwId: '',                // 그룹웨어 아이디 (자동 로그인)
@@ -80,6 +85,10 @@ class Store {
   /** patch.basis 가 전과 다르면(기준이 바뀜) 예전 판정을 남기지 않음 */
   saveReview(docId, patch) { const all = this.reviews(), old = all[docId]; all[docId] = { ...(patch.basis && old?.basis !== patch.basis ? {} : old), ...patch }; writeJson(this.reviewsPath, all); return all[docId]; }
   clearReviews() { fs.rmSync(this.reviewsPath, { force: true }); }
+  // AI 가 첨부에서 읽은 값 { docId: { key: 첨부 내용 해시, files } }. 첨부 원본은 넣지 않음
+  get readsPath() { return path.join(this.dir, 'review-reads.json'); }
+  reviewReads() { try { return JSON.parse(fs.readFileSync(this.readsPath, 'utf8')) || {}; } catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return {}; throw e; } }
+  saveReviewReads(all, keep = null) { writeJson(this.readsPath, keep ? Object.fromEntries(Object.entries(all).filter(([id]) => keep.has(id))) : all); }
 
   newId(start, reason) {
     const slug = String(reason).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 30);

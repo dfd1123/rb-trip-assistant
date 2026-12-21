@@ -6,8 +6,8 @@ const { RECEIPT_KINDS } = require('./rules');
 const R = require('./rules');
 
 const PROVIDERS = {
-  anthropic: { label: 'Claude', model: 'claude-haiku-5-5' },
-  openai: { label: 'OpenAI', model: 'gpt-4o-mini' },
+  anthropic: { label: 'Claude', model: 'claude-sonnet-5-5' },   // 결재 검토도 이 모델로 해서 Haiku 는 판단이 모자람
+  openai: { label: 'ChatGPT', model: 'gpt-4o-mini' },
   gemini: { label: 'Gemini', model: 'gemini-3.5-flash-lite', fallback: ['gemini-flash-lite-latest'] },   // 3.8-flash 는 무료 티어에서 503 잦음, 3.5-flash 는 생각이 길어 45초 초과
   claude_cli: { label: 'Claude Code (이 PC에 설치된 CLI · 키 없이)', model: 'sonnet', cli: true },   // 그 PC에 claude 가 설치·로그인돼 있어야 함. 사용량은 그 사람 Claude 플랜에서
 };
@@ -92,6 +92,9 @@ function geminiText(j) {
   const why = (j && j.promptFeedback && j.promptFeedback.blockReason) || (c && c.finishReason) || '빈 응답';
   throw new Error(`Gemini 가 답을 주지 않았어요 (${why}). 내용을 바꾸거나 잠시 뒤 다시 해 주세요.`);
 }
+// Gemini 무료 등급은 분당 15회. 요청 시작을 5초 간격 이상으로 벌려 분당 12회를 넘지 않게 (설정에서 유료 키라고 하면 안 벌림)
+let nextGemini = 0;
+const geminiTurn = () => { const at = Math.max(Date.now(), nextGemini); nextGemini = at + 5000; return new Promise(r => setTimeout(r, at - Date.now())); };
 async function post(url, headers, body, timeoutMs = 45000) {
   // 503(혼잡)·429(한도)·529 는 잠깐 뒤 다시 (최대 3회: 2초, 5초 간격)
   for (let attempt = 0; ; attempt++) {
@@ -101,6 +104,8 @@ async function post(url, headers, body, timeoutMs = 45000) {
       const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
       const json = await res.json().catch(e => { if (e && e.name === 'AbortError') throw e; return {}; });   // 본문 읽다 시간 초과도 시간 초과로
       if (res.ok) return json;
+      const daily = res.status === 429 && /per day/i.test(JSON.stringify(json));   // 하루 한도는 다시 보내도 안 풀리고 요청만 더 씀
+      if (daily) throw new Error('Gemini 하루 무료 한도(500회)를 다 썼어요. 미국 서부 자정(한국 오후 4~5시)에 풀려요. 설정에서 다른 AI 나 결제한 키를 쓸 수 있어요.');
       if ([429, 500, 502, 503, 504, 529].includes(res.status) && attempt < 2) { await new Promise(r => setTimeout(r, [2000, 5000][attempt])); continue; }
       const msg = (json.error && (json.error.message || json.error.type)) || res.statusText;
       throw new Error(`AI 호출 실패 (${res.status}): ${msg}${res.status === 404 ? ' — 설정에서 모델 이름을 확인해 주세요.' : ''}`);
@@ -113,7 +118,7 @@ async function post(url, headers, body, timeoutMs = 45000) {
 }
 
 /** @returns {Promise<string>} 모델 답변 텍스트 */
-async function complete({ provider, model, key }, prompt) {
+async function complete({ provider, model, key, paid }, prompt) {
   if (provider === 'claude_cli') return claudeCli(prompt, { model });
   const p = PROVIDERS[provider];
   if (!p || !key) throw new Error('AI 키가 설정되지 않았습니다.');
@@ -135,6 +140,7 @@ async function complete({ provider, model, key }, prompt) {
   let last;
   for (const m of models) {
     try {
+      if (!paid) await geminiTurn();
       const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`,
         { 'x-goog-api-key': key }, { contents: [{ parts: [{ text: prompt }] }] });
       return geminiText(j);
@@ -143,32 +149,44 @@ async function complete({ provider, model, key }, prompt) {
   throw last;
 }
 
-/** 파일과 함께 묻기. files: [{ mime, data(base64), label? }]. Gemini·Claude 는 이미지·PDF, OpenAI 는 이미지만 */
-async function completeWithFiles({ provider, model, key }, prompt, files, { timeoutMs = 90000, maxTokens = 8000 } = {}) {
+/** 파일과 함께 묻기. files: [{ mime, data(base64), label? }]. Gemini·Claude·OpenAI 모두 이미지·PDF */
+// Claude 는 이미지가 20장을 넘으면 한 변 2000px 까지만 받음 (어차피 1568px 로 줄여 봄). 큰 사진은 미리 줄임
+function fitImage(f) {
+  if (f.mime === 'application/pdf') return f;
+  try {
+    const img = require('electron').nativeImage.createFromBuffer(Buffer.from(f.data, 'base64')), { width, height } = img.getSize(), k = 1568 / Math.max(width, height);
+    if (!(k < 1)) return f;
+    return { ...f, mime: 'image/jpeg', data: img.resize({ width: Math.round(width * k), height: Math.round(height * k), quality: 'best' }).toJPEG(90).toString('base64') };
+  } catch { return f; }   // electron 밖(시험)이나 못 여는 그림은 그대로
+}
+async function completeWithFiles({ provider, model, key, paid }, prompt, files, { timeoutMs = 90000, maxTokens = 8000, head = '' } = {}) {
+  // head: 요청마다 같은 앞부분(지시·검토 기준). Claude 에선 캐시해 두고 다시 읽을 때 1/20 값
+  if (head && provider !== 'anthropic') { prompt = head + prompt; head = ''; }
   if (provider === 'claude_cli') return claudeCli(prompt, { model, files, timeoutMs: Math.max(timeoutMs, 180000) });
   const withLabel = (f, part, text) => f.label ? [text(f.label), part] : [part];
   const p = PROVIDERS[provider];
   if (!p || !key) throw new Error('AI 키가 설정되지 않았습니다.');
   model = model || p.model;
   if (provider === 'anthropic') {
-    const blocks = files.flatMap(f => withLabel(f, f.mime === 'application/pdf'
+    const blocks = files.map(fitImage).flatMap(f => withLabel(f, f.mime === 'application/pdf'
       ? { type: 'document', source: { type: 'base64', media_type: f.mime, data: f.data } }
       : { type: 'image', source: { type: 'base64', media_type: f.mime, data: f.data } }, text => ({ type: 'text', text })));
     const j = await post('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      { model, max_tokens: maxTokens, messages: [{ role: 'user', content: [...blocks, { type: 'text', text: prompt }] }] }, timeoutMs);
+      { model, max_tokens: maxTokens, messages: [{ role: 'user', content: [...(head ? [{ type: 'text', text: head, cache_control: { type: 'ephemeral' } }] : []), ...blocks, { type: 'text', text: prompt }] }] }, timeoutMs);
     if (j.stop_reason === 'max_tokens') throw new Error('AI 답이 너무 길어 잘렸어요 (영수증이 아주 많은 파일). 파일을 나눠 다시 해 주세요.');
     return (j.content || []).map(c => c.text || '').join('');
   }
   if (provider === 'openai') {
-    if (files.some(f => f.mime === 'application/pdf')) throw new Error('OpenAI 로는 PDF 영수증을 읽지 못해요. 설정에서 Gemini 를 써 주세요.');
+    const part = f => f.mime === 'application/pdf' ? { type: 'file', file: { filename: `${f.label || 'file'}.pdf`, file_data: `data:${f.mime};base64,${f.data}` } } : { type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } };
     const j = await post('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${key}` },
-      { model, temperature: 0, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.flatMap(f => withLabel(f, { type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.data}` } }, text => ({ type: 'text', text })))] }] }, timeoutMs);
+      { model, ...(/^gpt-4/.test(model) ? { temperature: 0 } : {}), messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...files.flatMap(f => withLabel(f, part(f), text => ({ type: 'text', text })))] }] }, timeoutMs);   // 추론 모델(gpt-5 이후)은 temperature 를 안 받음
     return j.choices[0].message.content;
   }
   const models = [model, ...(p.fallback || []).filter(m => m !== model)];
   let last;
   for (const m of models) {
     try {
+      if (!paid) await geminiTurn();
       const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { 'x-goog-api-key': key },
         { contents: [{ parts: [...files.flatMap(f => withLabel(f, { inline_data: { mime_type: f.mime, data: f.data } }, text => ({ text }))), { text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } }, timeoutMs);   // 같은 자료면 같은 답이 나오게
       return geminiText(j);
@@ -367,4 +385,4 @@ async function draftReport(ai, draft, memo, { timed = false } = {}) {
 // jfif: 윈도우 크롬·엣지가 JPEG 를 저장하는 확장자
 const PROOF_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' };
 
-module.exports = { PROOF_MIME, jsonOf, firstNum, PROVIDERS, claudeCandidates, findClaude, complete, completeWithFiles, readReceipt, readPurchaseOrder, readProductPage, draftPurchase, draftApply, draftReport, draftVisitor, pickPui, draftPui };
+module.exports = { fitImage, PROOF_MIME, jsonOf, firstNum, PROVIDERS, claudeCandidates, findClaude, complete, completeWithFiles, readReceipt, readPurchaseOrder, readProductPage, draftPurchase, draftApply, draftReport, draftVisitor, pickPui, draftPui };

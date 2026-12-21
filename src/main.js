@@ -372,7 +372,7 @@ async function reportDone(j) {
 // ---------- 결재 검토 (회계팀) ----------
 const needReview = () => { if (!reviewAllowed) throw new Error('회계팀만 볼 수 있어요.'); };
 const reviewRules = cfg => cfg.reviewRules || require('./engine/review').DEFAULT_RULES;
-const reviewBasis = cfg => require('./engine/review').basisOf(reviewRules(cfg), cfg.rates);
+const reviewBasis = cfg => { const ai = reviewAi(cfg); return require('./engine/review').basisOf(reviewRules(cfg), cfg.rates, ai ? `${ai.provider}/${ai.model || AI.PROVIDERS[ai.provider].model}` : ''); };   // AI 를 바꾸면 예전 판정·실패는 버리고 새로 검토
 // 검토 기준은 회사 Microsoft Lists 목록에 두고 이 PC 엔 마지막으로 받은 것을 둠. 링크는 개발 중엔 .env, 배포본엔 builtin-key.json
 const rulesUrl = () => (process.env.MS_RULES_URL || (() => { try { return require('./engine/builtin-key.json').msRulesUrl; } catch (e) { return ''; } })() || '').trim();
 const msSes = () => session.fromPartition('persist:ms');
@@ -475,16 +475,42 @@ async function postReviewComment(docId, body) {
   await reviewView.showComments();
   throw new Error('댓글이 등록됐는지 확인하지 못했어요. 문서의 댓글 칸을 확인해 주세요. 이미 올라갔으면 다시 누르지 마세요.');
 }
+/** 다른 PC 와 나누는 검토 결과. 목록을 못 쓰면 null (이 PC 에서만 검토) */
+async function sharedResults(basis, pending) {
+  if (!rulesUrl()) return null;
+  try {
+    return await withExcel(false, async (MS, env, url) => {
+      await MS.ensureResults(env, url); const rows = await MS.readResults(env, url);
+      return {
+        get: async (docId, print) => { const r = rows.find(x => x.docId === docId && x.print === print && x.basis === basis); return r ? MS.readResult(env, url, r.id) : null; },
+        put: async (docId, print, review) => { const r = rows.find(x => x.docId === docId), id = await MS.writeResult(env, url, { id: r?.id, docId, print, basis, result: review }); if (r) Object.assign(r, { print, basis }); else rows.unshift({ id, docId, print, basis }); },
+        // 결재가 끝난(더 기다리는 사람이 없는) 문서 줄은 지움. 내 미결에 있는 문서는 아직 진행 중
+        tidy: async lineOf => { for (const r of rows.filter(x => !pending.has(x.docId))) { const line = await lineOf(r.docId).catch(() => null); if (line?.length && !line.some(l => /대기|진행|보류/.test(l.doc_line_sts_nm || ''))) await MS.deleteResult(env, url, r.id); } },
+      };
+    });
+  } catch (e) { devLog(`[list] 검토 결과 공유 안 함: ${e.message}`); return null; }
+}
 function startReview(body) {
   needReview();
-  const cfg = store.config(), ai = aiSettings(cfg), basis = reviewBasis(cfg);
-  if (!ai) throw new Error(needAi(cfg, 'AI 검토는 AI 가 있어야 해요. 설정 › AI 문장 작성에서 Gemini 를 골라 주세요.'));
+  const cfg = store.config(), ai = reviewAi(cfg), basis = reviewBasis(cfg);
+  if (!ai) throw new Error('AI 검토는 결재 검토용 API 키(Claude·ChatGPT·결제한 Gemini)가 있어야 해요. 설정 › 결재 검토 AI 에 넣어 주세요.');
   const ids = new Set((body.ids || []).map(String)), docs = reviewRows.filter(r => r.review && ids.has(r.docId));
   if (!docs.length) throw new Error('검토할 문서가 없어요.');
   const send = d => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-progress', d); };
-  return startJob('review-run', env => { const now = reviewing = { left: docs.map(d => d.docId), total: docs.length }; return runner.runReviewDocs({ ...env, fxKey: fxKey() }, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, onDoc: ({ docId, state, review, error }) => {
-    if (state === 'done') review = store.saveReview(docId, { ...review, basis, error: '', reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label });
+  // 검토가 도는 중에 새 문서가 오면 끝날 때까지 기다리지 않고 지금 검토의 바로 다음 차례로 끼움
+  if (job && job.kind === 'review-run' && job.state === 'running' && reviewing?.docs) {
+    const now = reviewing, add = docs.filter(d => !now.docs.some(x => x.docId === d.docId));
+    now.docs.splice(now.next, 0, ...add); now.left.push(...add.map(d => d.docId)); now.total += add.length;
+    return { ok: true, id: job.id, added: add.map(d => d.docId) };
+  }
+  if (body.add) return { ok: true, added: [] };   // 그 사이 검토가 끝났으면 화면이 끝난 뒤 남은 문서로 다시 시작함
+  return startJob('review-run', async env => { const now = reviewing = { left: docs.map(d => d.docId), total: docs.length, docs, next: 0 }; const saved = store.reviewReads(), keep = new Set(reviewRows.map(r => r.docId));   // 미결에서 빠진 문서 것은 지움
+    const pool = await sharedResults(basis, keep);
+    return runner.runReviewDocs({ ...env, fxKey: fxKey() }, { docs, ai, rules: reviewRules(cfg), rates: cfg.rates, saved, shared: pool, onSaved: () => store.saveReviewReads(saved, keep), onDoc: ({ docId, state, review, error, print, shared }) => {
+    if (state === 'done') review = store.saveReview(docId, { ...review, basis, error: '', ...(shared ? {} : { reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label }) });
+    if (state === 'done' && !shared && pool && print) pool.put(docId, print, review).catch(e => devLog(`[list] 검토 결과 올리기 실패: ${e.message}`));
     if (state === 'error') review = store.saveReview(docId, { basis, error });
+    if (state === 'run') now.next = docs.findIndex(d => d.docId === docId) + 1;
     if (state !== 'run') now.left = now.left.filter(x => x !== docId);
     send({ docId, state, review });
   } }); }, body.title);
@@ -615,11 +641,23 @@ function aiSettings(cfg) {
   if (!own) return !cfg.aiProvider || cfg.aiProvider === 'gemini' ? builtinAi() : null;   // 팀 공용 키는 Gemini 만. Claude·OpenAI 는 개인 키 필요
   if (!cfg.aiProvider) return null;
   try {
-    const enc = String(cfg.aiKeyEnc), buf = Buffer.from(enc.replace(/^p:/, ''), 'base64');
-    const plain = buf.toString('utf8'), key = enc.startsWith('p:') ? plain : safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : /^[\x20-\x7e]+$/.test(plain) ? plain : null;   // 암호문을 키로 보내지 않음 (예전 평문 값은 글자로 알아봄)
+    const key = decryptKey(cfg.aiKeyEnc);   // 암호문을 키로 보내지 않음 (예전 평문 값은 글자로 알아봄)
     if (!key) return null;
-    return { provider: cfg.aiProvider, model, key };
+    return { provider: cfg.aiProvider, model, key, paid: cfg.aiProvider === 'gemini' && cfg.aiPaid === true };   // 팀 공용 키는 무료 등급
   } catch (e) { return null; }
+}
+function decryptKey(enc) {
+  enc = String(enc || ''); const buf = Buffer.from(enc.replace(/^p:/, ''), 'base64'), plain = buf.toString('utf8');
+  return enc.startsWith('p:') ? plain : safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : /^[\x20-\x7e]+$/.test(plain) ? plain : null;   // 암호문을 키로 보내지 않게
+}
+// 결재 검토는 문장 작성 AI 와 따로: 회사가 결제한 Claude·Gemini·OpenAI API 키로만 (팀 공용 무료 키·개인 구독으로 안 보냄)
+const REVIEW_MODEL = { anthropic: AI.PROVIDERS.anthropic.model, gemini: 'gemini-3.5-flash', openai: 'gpt-6.2-sol' };   // 가벼운 모델(Flash Lite 등)은 판단이 모자람
+const reviewProvider = cfg => REVIEW_MODEL[cfg.reviewProvider] ? cfg.reviewProvider : 'anthropic';
+const reviewKeyOk = cfg => Boolean(cfg.reviewKeyEnc) && (cfg.reviewKeyFor || 'anthropic') === reviewProvider(cfg);   // Claude 키를 Google 로 보내지 않게
+function reviewAi(cfg) {
+  if (!reviewKeyOk(cfg)) return null;
+  const provider = reviewProvider(cfg);
+  try { const key = decryptKey(cfg.reviewKeyEnc); return key ? { provider, model: cfg.reviewModel || REVIEW_MODEL[provider], key, paid: true } : null; } catch (e) { return null; }
 }
 function encryptKey(key) {
   return safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(key).toString('base64') : `p:${Buffer.from(key, 'utf8').toString('base64')}`;   // p: = 암호화 못 한 값 (나중에 암호화가 켜져도 구별)
@@ -628,8 +666,8 @@ function encryptKey(key) {
 const fxKey = () => (process.env.OPEN_API_KEY || (() => { try { return require('./engine/builtin-key.json').fxKey; } catch (e) { return ''; } })() || '').trim();
 // 네이버 지역 검색 키 (출장지 자동완성·좌표): 개발 중엔 .env, 배포본엔 builtin-key.json (팀 공용)
 const naverKeys = () => { const b = (() => { try { return require('./engine/builtin-key.json'); } catch (e) { return {}; } })(); const id = (process.env.NAVER_CLIENT_ID || b.naverId || '').trim(), secret = (process.env.NAVER_CLIENT_SECRET || b.naverSecret || '').trim(); return id && secret ? { id, secret } : null; };
-const publicConfig = c => { const { aiKeyEnc, gwPwEnc, ...rest } = c; const own = Boolean(aiKeyEnc) && (!c.aiKeyFor || c.aiKeyFor === c.aiProvider);   // 이 회사에 쓸 개인 키가 있는지
-  return { ...rest, fxKeySet: Boolean(fxKey()), placesOn: Boolean(naverKeys()), aiKeySet: own || Boolean(aiSettings(c)), aiBuiltin: !own && Boolean(aiSettings(c)), aiTeamKey: Boolean(builtinAi()), gwSaved: Boolean(c.gwId && gwPwEnc) }; };
+const publicConfig = c => { const { aiKeyEnc, gwPwEnc, reviewKeyEnc, ...rest } = c; const own = Boolean(aiKeyEnc) && (!c.aiKeyFor || c.aiKeyFor === c.aiProvider);   // 이 회사에 쓸 개인 키가 있는지
+  return { ...rest, fxKeySet: Boolean(fxKey()), placesOn: Boolean(naverKeys()), aiKeySet: own || Boolean(aiSettings(c)), aiBuiltin: !own && Boolean(aiSettings(c)), aiTeamKey: Boolean(builtinAi()), reviewKeySet: reviewKeyOk(c), reviewModels: REVIEW_MODEL, gwSaved: Boolean(c.gwId && gwPwEnc) }; };
 
 /** 한 줄 메모 → 신청서. AI 가 있으면 문장/추론은 AI, 금액·출장지 이름은 항상 규칙. */
 /** 한 줄 자동 작성은 템플릿이 있으니 AI 를 오래 기다리지 않는다 (AI 시간 초과 45초 × 모델 2개 = 90초 동안 '작성 중…' 이던 문제) */
@@ -768,14 +806,20 @@ async function route(p, body = {}) {
         version: app.getVersion(), dev: !app.isPackaged, providers: Object.fromEntries(Object.entries(AI.PROVIDERS).map(([k, v]) => [k, v])) };
     case '/api/config': {
       // 화면에서 바꿀 수 있는 설정만 (그룹웨어 주소·저장된 비밀번호 같은 건 화면에서 못 바꿈 — 바뀌면 자동 로그인이 엉뚱한 곳에 비밀번호를 넣을 수 있음)
-      const ALLOWED = ['name', 'budgetDept', 'defaultOrigin', 'rates', 'rank', 'carFuel', 'carType', 'hasCar', 'aiProvider', 'aiModel', 'aiKey', 'clearAiKey'];
+      const ALLOWED = ['name', 'budgetDept', 'defaultOrigin', 'rates', 'rank', 'carFuel', 'carType', 'hasCar', 'aiProvider', 'aiModel', 'aiKey', 'clearAiKey', 'aiPaid', 'reviewKey', 'clearReviewKey', 'reviewModel', 'reviewProvider'];
       const patch = Object.fromEntries(Object.entries(body || {}).filter(([k]) => ALLOWED.includes(k)));
       // 키는 넣은 회사와 같이 저장 — 회사를 바꾸면(사용 안 함을 거쳐도) 그 키는 안 씀 (OpenAI 키가 Anthropic 으로 보내질 뻔 — 자가 테스트 2026-10-28)
       if ('aiKey' in patch) { const k = String(patch.aiKey || '').trim(); delete patch.aiKey; if (k) { patch.aiKeyEnc = encryptKey(k); patch.aiKeyFor = patch.aiProvider || cfg.aiProvider; } }
       if ('aiModel' in patch) patch.aiModelFor = patch.aiProvider || cfg.aiProvider;   // 모델은 그 AI 것으로 저장
+      if ('reviewKey' in patch) { const k = String(patch.reviewKey || '').trim(); delete patch.reviewKey; if (k) { patch.reviewKeyEnc = encryptKey(k); patch.reviewKeyFor = patch.reviewProvider || reviewProvider(cfg); } }
+      if (patch.clearReviewKey) { patch.reviewKeyEnc = ''; patch.reviewKeyFor = ''; delete patch.clearReviewKey; }
       if (patch.clearAiKey) { patch.aiKeyEnc = ''; patch.aiKeyFor = ''; delete patch.clearAiKey; }
       if (cfg.aiKeyEnc && !cfg.aiKeyFor && !patch.aiKeyFor && cfg.aiProvider && cfg.aiProvider !== 'none') patch.aiKeyFor = cfg.aiProvider;   // 예전에 저장한 키(회사 표시 없음)는 지금 회사 것
       return publicConfig(store.saveConfig(patch));
+    }
+    case '/api/review/ai-test': {
+      needReview(); const ai = reviewAi(cfg); if (!ai) throw new Error('결재 검토 AI 에 고른 AI 의 API 키를 먼저 넣어 주세요.');
+      const t = await AI.complete(ai, '한 단어로만 답해: 준비됐어?'); return { reply: String(t).trim().slice(0, 60) };
     }
     case '/api/ai/test': {
       const ai = aiSettings(cfg); if (!ai) throw new Error(noTeamKey(cfg) || 'AI 제공사와 키를 먼저 저장해 주세요.');
@@ -927,7 +971,7 @@ async function route(p, body = {}) {
       needReview(); if (jobBusy() && job.kind !== 'review-run') throw new Error('다른 작업이 진행 중이에요.');
       return loadReviewRows(reviewEnv());
     case '/api/job/review-run': return startReview(body);
-    case '/api/review/data': { needReview(); const ai = aiSettings(cfg); const basis = reviewBasis(cfg);
+    case '/api/review/data': { needReview(); const ai = reviewAi(cfg); const basis = reviewBasis(cfg);
       return { reviews: Object.fromEntries(Object.entries(store.reviews()).filter(([, r]) => r.basis === basis)), rules: reviewRules(cfg), rulesNote, ai: ai ? AI.PROVIDERS[ai.provider].label : '' }; }
     case '/api/review/rules': needReview(); return { rules: await saveReviewRules(cfg, String(body.rules || '')) };   // 비우면 기본 기준
     case '/api/review/rules-pull': needReview(); await pullRules(true); return { rules: reviewRules(store.config()) };   // Microsoft 로그인 후 목록 기준 받기

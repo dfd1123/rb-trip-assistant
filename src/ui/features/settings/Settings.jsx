@@ -46,7 +46,7 @@ function Account() {
 }
 
 const modelOf = (c, ai) => c.aiModelFor && c.aiModelFor === ai ? c.aiModel || '' : '';   // 모델은 그 AI 에 저장한 것만
-const aiOf = c => { const ai = c.aiProvider || (c.aiBuiltin ? 'gemini' : 'none'); return { ai, model: modelOf(c, ai) }; };
+const aiOf = c => { const ai = c.aiProvider || (c.aiBuiltin ? 'gemini' : 'none'); return { ai, model: modelOf(c, ai), paid: c.aiPaid === true }; };
 function keyHint(c, ai) {
   const own = c.aiKeySet && !c.aiBuiltin;
   if (own && c.aiProvider && ai !== c.aiProvider && ai !== 'none') return '이 회사의 API 키를 넣어 주세요 (예전 회사 키는 이 회사에 쓰지 않아요)';
@@ -57,11 +57,11 @@ function Ai() {
   const ai = form.watch('ai'), cli = ai === 'claude_cli';   // Claude Code 는 키 없이 그 PC 로그인으로
   useAction('settings.ai', clear => { form.reset({ ...aiOf(getMeta().config), key: form.getValues('key') }); if (clear) setMsg(''); });   // 치던 키는 남김
   const saveAi = async (patch, text) => { const m = await saveConfig(patch); form.reset({ ...aiOf(m.config), key: '' }); setMsg(text); };
-  const save = v => saveAi({ aiProvider: v.ai, aiModel: v.model.trim(), ...(v.key.trim() ? { aiKey: v.key.trim() } : {}) }, '저장됨');
-  const test = async () => { setMsg('확인 중…'); try { setMsg(`연결됨: "${(await rpc('/api/ai/test')).reply}"`); } catch (e) { setMsg(e.message); } };
+  const save = v => saveAi({ aiProvider: v.ai, aiModel: v.model.trim(), aiPaid: v.ai === 'gemini' && v.paid, ...(v.key.trim() ? { aiKey: v.key.trim() } : {}) }, '저장됨');
+  const test = form.handleSubmit(async v => { await save(v); setMsg('확인 중…'); try { setMsg(`연결됨: "${(await rpc('/api/ai/test')).reply}"`); } catch (e) { setMsg(e.message); } });   // 저장 후 테스트: 화면에 고른 AI 로
   return <div className="card">
     <h2>AI 문장 작성 (선택)</h2>
-    <p className="sub">한 줄 메모로 사유·목적·보고사항을 써요. <span id="s_ai_note">{c.aiTeamKey ? 'Gemini는 키를 비워 두면 팀 공용 키를 쓰고, Claude·OpenAI는 개인 키가 있어야 해요.' : '이 실행에는 팀 공용 Gemini 키가 들어 있지 않아요 (설치본에만 내장). Gemini·Claude·OpenAI 모두 개인 키가 있어야 해요.'}</span></p>
+    <p className="sub">한 줄 메모로 사유·목적·보고사항을 써요. <span id="s_ai_note">{c.aiTeamKey ? 'Gemini는 키를 비워 두면 팀 공용 키를 쓰고, Claude·ChatGPT는 개인 키가 있어야 해요.' : '이 실행에는 팀 공용 Gemini 키가 들어 있지 않아요 (설치본에만 내장). Gemini·Claude·ChatGPT 모두 개인 키가 있어야 해요.'}</span></p>
     <ul className="sub" style={UL}>
       <li><b>사용 안 함 (템플릿)</b>: 메모에서 날짜·장소·사유를 골라 정해진 문장에 끼워 넣어요. 바로 되지만 문장이 딱딱하고, 메모가 길면 사유가 어색하게 잘릴 수 있어요.</li>
       <li><b>AI (Gemini 등)</b>: 메모 전체를 읽고 자연스럽게 써요. 몇 초 걸리고, 메모 내용이 AI 회사로 보내져요.</li>
@@ -69,11 +69,33 @@ function Ai() {
     </ul>
     <Row label="AI"><select id="s_ai" {...register('ai', { onChange: e => { setValue('key', ''); setValue('model', modelOf(c, e.target.value)); } })}>{options([['none', '사용 안 함 (템플릿)'], ...Object.entries(providers).map(([k, v]) => [k, v.label])])}</select></Row>
     {!cli && <Row label="API 키"><input id="s_key" type="password" autoComplete="off" placeholder={keyHint(c, ai)} {...register('key')} /></Row>}
+    {ai === 'gemini' && (form.watch('key') || (c.aiKeySet && !c.aiBuiltin)) && <Row label="유료 키"><label className="inline" style={{ fontSize: 13, color: 'var(--muted)' }} title="무료 키는 분당 15회라 5초 간격으로 보내요. 팀 공용 키는 늘 무료 기준"><input id="s_ai_paid" type="checkbox" style={{ width: 'auto', margin: 0 }} {...register('paid')} /> 결제를 연결한 키 (요청을 간격 없이 보냄)</label></Row>}
     <Row label="모델"><input id="s_model" placeholder={providers[ai] ? `기본: ${providers[ai].model}` : '비우면 기본 모델'} {...register('model')} /></Row>
     <Foot id="s_ai_msg" msg={msg}>
       {!cli && c.aiKeySet && !c.aiBuiltin && <Btn id="btnAiClear" onClick={() => saveAi({ clearAiKey: true }, '키 삭제됨')}>키 삭제</Btn>}
       <Btn id="btnAiTest" onClick={test}>연결 테스트</Btn>
       <Btn primary id="btnAiSave" onClick={form.handleSubmit(save)}>저장</Btn></Foot>
+  </div>;
+}
+
+/** 결재 검토 전용 키: 회계 자료는 회사가 결제한 Claude·Gemini API 계정으로만 보냄. 회계팀에게만 보임 */
+const RV_AI = { anthropic: ['Claude', 'Claude Console 의 API 키 (sk-ant-…)'], gemini: ['Gemini (결제한 키)', '결제를 연결한 Google AI Studio API 키'], openai: ['ChatGPT', 'OpenAI Platform 의 API 키 (sk-…)'] };
+const rvOf = c => ({ key: '', provider: RV_AI[c.reviewProvider] ? c.reviewProvider : 'anthropic', model: c.reviewModel || '' });
+function ReviewAi() {
+  const { config: c } = useMeta(), on = ui.use(s => s.review), [msg, setMsg] = useState(''), form = useForm({ defaultValues: rvOf(c) }), { register, setValue } = form, pv = form.watch('provider');
+  if (!on) return null;
+  const save = async v => { const m = await saveConfig({ reviewProvider: v.provider, reviewModel: v.model.trim(), ...(v.key.trim() ? { reviewKey: v.key.trim() } : {}) }); form.reset(rvOf(m.config)); setMsg('저장됨'); };
+  const test = form.handleSubmit(async v => { await save(v); setMsg('확인 중…'); try { setMsg(`연결됨: "${(await rpc('/api/review/ai-test')).reply}"`); } catch (e) { setMsg(e.message); } });
+  return <div className="card">
+    <h2>결재 검토 AI</h2>
+    <p className="sub">AI 결재 검토는 위의 문장 작성 AI 와 따로, 회사가 결제한 Claude·Gemini·ChatGPT API 키로만 해요. 회계 자료를 팀 공용 무료 키나 개인 구독 계정으로 보내지 않아요 (Gemini 무료 등급은 보낸 내용을 Google 이 학습에 쓸 수 있어요).</p>
+    <Row label="AI"><select id="s_rv_ai" {...register('provider', { onChange: () => { setValue('key', ''); setValue('model', ''); } })}>{options(Object.entries(RV_AI).map(([k, [label]]) => [k, label]))}</select></Row>
+    <Row label="API 키"><input id="s_rv_key" type="password" autoComplete="off" placeholder={c.reviewKeySet && pv === rvOf(c).provider ? '저장됨 (바꾸려면 새 키 입력)' : RV_AI[pv][1]} {...register('key')} /></Row>
+    <Row label="모델"><input id="s_rv_model" placeholder={`기본: ${(c.reviewModels || {})[pv] || ''}`} {...register('model')} /></Row>
+    <Foot id="s_rv_msg" msg={msg}>
+      {c.reviewKeySet && <Btn id="btnRvClear" onClick={async () => { await saveConfig({ clearReviewKey: true }); setMsg('키 삭제됨'); }}>키 삭제</Btn>}
+      <Btn id="btnRvTest" onClick={test}>연결 테스트</Btn>
+      <Btn primary id="btnRvSave" onClick={form.handleSubmit(save)}>저장</Btn></Foot>
   </div>;
 }
 
@@ -118,5 +140,5 @@ export default function Settings() {
   const render = (text, clear) => { act('settings.profile', text); act('settings.ai', clear); act('settings.rates', clear); };
   useAction('settings.render', render);
   useTabEnter('settings', async () => { render('', true); await refreshMeta(); render(); });
-  return <section id="tab-settings" className={shown ? undefined : 'hidden'}><Profile /><Account /><Ai /><Rates /></section>;
+  return <section id="tab-settings" className={shown ? undefined : 'hidden'}><Profile /><Account /><Ai /><ReviewAi /><Rates /></section>;
 }

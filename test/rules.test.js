@@ -149,7 +149,7 @@ test('AI 호출 형식 (Claude / OpenAI / Gemini)', async () => {
       assert.equal(d.reason, '테스트');
     }
     assert.equal(calls[0].headers['x-api-key'], 'k');
-    assert.equal(calls[0].body.model, 'claude-haiku-5-5');
+    assert.equal(calls[0].body.model, 'claude-sonnet-5-5');
     assert.ok(calls[0].body.messages[0].content.includes('2026-10-15 (목요일)'));
     assert.ok(calls[0].body.messages[0].content.includes('expenses 는 쓰지 마'));
     assert.equal(calls[1].headers.authorization, 'Bearer k');
@@ -1337,7 +1337,7 @@ const ev = (id, amount, o = {}) => ({ id, name: `증빙${id}.jpg`, where: '결�
 
 test('결재 검토 계산: 결의서 채주내역 표에서 청구 줄을 읽음 (계좌번호·카드번호는 금액이 아님)', () => {
   const t = body(261964, [[['동우종합상사 (306-27-66339)', '(9500-6100-0642-4305)', '61,600'], 'AS 소모품'], [['서일상사 (305-22-55101)', 'KB국민', '46840104050642', '신동욱(서일상사)', '4,000']], [['홍길동(임직원)', '0'], '0원 줄']]);
-  assert.deepEqual(RV.claimsOf(t), [{ no: '70-1-1', vendor: '동우종합상사', bizno: '306-27-66339', amount: 61600, memo: 'AS 소모품' }, { no: '70-1-2', vendor: '서일상사', bizno: '305-22-55101', amount: 4000, memo: '' }, { no: '70-1-3', vendor: '홍길동(임직원)', bizno: '', amount: 0, memo: '0원 줄' }]);
+  assert.deepEqual(RV.claimsOf(t), [{ no: '70-1-1', vendor: '동우종합상사', bizno: '306-27-66339', amount: 61600, memo: 'AS 소모품', budget: '' }, { no: '70-1-2', vendor: '서일상사', bizno: '305-22-55101', amount: 4000, memo: '', budget: '' }, { no: '70-1-3', vendor: '홍길동(임직원)', bizno: '', amount: 0, memo: '0원 줄', budget: '' }]);
   assert.equal(RV.claimsOf('금회집행액 1,000'), null, '표가 없으면 모름');
   assert.equal(RV.approvedOf([{ text: '품의서정보\n적요\n소모품\n품의금액\n300,000\n4. 예산정보\n품의금액\n57-1' }]), 300000);
   assert.equal(RV.approvedOf([{ text: '예산과목\n품의금액\n57-1' }]), null);
@@ -1377,6 +1377,15 @@ test('결재 검토 계산: 채주 적요의 식대 끼니·인원 → 한도 (�
   const cap = RV.match([line(28380, '12/18 식대 (조식, 중식, 석식 / 3식)')], meals, null, RATES).claims[0];
   assert.deepEqual([cap.how, cap.ev], ['cap', [1, 2, 3, 4, 5]], '하이패스는 빼고 그날 영수증');
   assert.equal(RV.match([line(30000, '12/18 식대 (조식, 중식, 석식)')], meals, null, RATES).claims[0].how, 'none', '깎은 합과 다르면 아님');
+  // 적요가 비어도 예산 과목이 식대면, 여러 날 영수증을 날짜·끼니마다 한도로 (조식 8,600→8,000 · 석식 15,800→15,000)
+  const trip = [ev(1, 9000, { date: '2026-12-14', time: '12:30', use: '식대' }), ev(2, 15800, { date: '2026-12-15', time: '19:00', use: '식대' }), ev(3, 8600, { date: '2026-12-15', time: '08:00', use: '식대' }), ev(4, 7400, { date: '2026-12-16', time: '08:10', use: '식대' }), ev(5, 205600, { date: '2026-12-14', use: '숙박' })];   // 파일 이름 말고 영수증 내용(날짜·시각·업종)으로
+  const food = RV.match([{ ...line(39400, ''), budget: '여비교통비(판) 여비교통비(판)_식대' }], trip, null, RATES).claims[0];
+  assert.deepEqual([food.how, food.ev], ['cap', [1, 2, 3, 4]], '숙박 영수증은 빼고');
+  assert.notEqual(RV.match([{ ...line(39400, ''), budget: '여비교통비(판)_국내교통비' }], trip, null, RATES).claims[0].how, 'cap', '식대 과목이 아니면 한도로 안 깎음');
+  // 유류비+통행료를 국내교통비 두 줄로 나눠 청구 (79,590 + 100,000 = 유류 71,995×2 + 통행료 35,600). 식대 영수증은 안 씀
+  const road = [ev(1, 20000, { kind: '하이패스', name: '하이패스.png' }), ev(2, 15600, { kind: '하이패스', name: '하이패스.png' }), ev(3, 143990, { kind: '길찾기 캡처', name: '유류비(2회).png' }), ev(4, 100000, { use: '식대' })];
+  const two = RV.match([{ ...line(79590, ''), budget: '_국내교통비' }, { ...line(100000, ''), no: '82-8-2', budget: '_국내교통비' }], road, null, RATES).claims;
+  assert.deepEqual(two.map(c => [c.how, c.ev]), [['split', [1, 2, 3]], ['split', [1, 2, 3]]], '중식 100,000 영수증은 교통비 줄에 안 씀');
   // 임직원 개인 지출 15,000원 ↔ 그날 18,000원 영수증 (휴게소 5,300·6,500 은 작아서 안 씀)
   const out = RV.match([line(15000, '261215 출장')], [ev(1, 5300, { date: '2026-12-15' }), ev(2, 6500, { date: '2026-12-15' }), ev(3, 18000, { date: '2026-12-15' })]).claims[0];
   assert.deepEqual([out.how, out.ev], ['over', [3]]);
@@ -1428,13 +1437,89 @@ test('결재 검토: 카드번호·주민번호 가리기, 금액 찾기, 댓글
 function fakeAI(read, judge = () => [{ title: '확인', level: 'pass', detail: '' }]) {
   const asked = [];
   AI.completeWithFiles = async (_a, p, files) => {
-    if (p.startsWith('아래 첨부마다')) { asked.push(`읽기 ${files.length}`); return JSON.stringify({ files: [...p.matchAll(/<첨부 번호="(\d+)" 이름="([^"]*)"/g)].map(m => ({ file: Number(m[1]), evidence: read(m[2]) })) }); }
+    if (p.startsWith('아래 첨부마다')) { asked.push(`읽기 ${files.length}`); return JSON.stringify({ files: [...p.matchAll(/<첨부 번호="(\d+)">/g)].map(m => ({ file: Number(m[1]), evidence: read(files.find(f => f.label === `첨부 ${m[1]}`).data) })) }); }   // data = id + 파일 이름 (AI 에는 이름을 안 보냄)
     asked.push('판정');
     return JSON.stringify({ documents: p.split('<문서 번호="').slice(1).map((s, i) => ({ doc: i + 1, checks: judge(s), summary: '요약', request: [] })) });
   };
   return asked;
 }
 const item = (id, text, names = [`${id}.png`]) => ({ doc: { docId: id, docNo: id }, text, refs: [], comments: [], unread: [], files: names.map(n => ({ name: n, where: '결의서', mime: 'image/png', data: id + n })) });
+
+test('결재 검토 묶음: 저장해 둔 읽기 결과는 첨부 내용이 같을 때만 다시 씀 (이름이 같아도 내용이 바뀌면 새로 읽음)', async () => {
+  const real = AI.completeWithFiles;
+  try {
+    const asked = fakeAI(() => [{ kind: '카드매출전표', amount: 1000, currency: 'KRW' }]), saved = {};
+    await RV.reviewBatch({}, [item('sv1', '본문')], { rules: '', rates: {}, saved });
+    assert.deepEqual(asked.splice(0), ['읽기 1', '판정']); assert.equal(saved.sv1.files[0][0].amount, 1000);
+    const kept = { sv2: { ...saved.sv1 } }, same = { ...item('sv1', '본문'), doc: { docId: 'sv2', docNo: 'sv2' } };
+    await RV.reviewBatch({}, [same], { rules: '', rates: {}, saved: kept });
+    assert.deepEqual(asked.splice(0), ['판정'], '같은 첨부는 저장본으로');
+    const fixed = { ...same, files: [{ ...same.files[0], data: 'sv1sv1.png 고친 영수증' }] };
+    await RV.reviewBatch({}, [fixed], { rules: '', rates: {}, saved: kept });
+    assert.deepEqual(asked.splice(0), ['읽기 1', '판정'], '파일 이름이 같아도 내용이 바뀌면 다시 읽음');
+  } finally { AI.completeWithFiles = real; }
+});
+
+test('결재 검토 대사: 종류는 파일 이름이 아니라 영수증 내용(use)으로', () => {
+  const ev = [{ id: 12, name: '청주-안산_통행료 및 연료비_54,703.png', kind: '길찾기 캡처', amount: 54703, currency: 'KRW', vendor: '', place: '' }];
+  assert.equal(RV.match([{ no: '57-4-1', vendor: '홍길동(임직원)', memo: '자차 이용 유류비', amount: 54703 }], ev).claims[0].how, 'same');
+  assert.equal(RV.match([{ no: '1-1', vendor: '홍(임직원)', memo: '식대', amount: 54703 }], [{ ...ev[0], kind: '카드매출전표', use: '숙박' }]).claims[0].how, 'none', '숙박 영수증은 식대 줄에 안 씀');
+  const park = { id: 5, name: '', kind: '카드매출전표', use: '기타', vendor: '가나병원 주차장', place: '', amount: 30000, currency: 'KRW' }, conv = { ...park, id: 6, vendor: '지에스25 안산', amount: 8600 };
+  const tr = (amount, memo) => ({ no: '68-5-1', vendor: '정(임직원)', memo, amount, budget: '여비교통비_국내교통비' });
+  assert.equal(RV.match([tr(30000, '출장 주차비')], [park]).claims[0].how, 'same', '주차장 영수증은 교통비 줄에');
+  assert.equal(RV.match([tr(8600, '출장')], [conv]).claims[0].how, 'none', '업종 모를 편의점 결제는 교통비 줄에 안 씀');
+});
+
+test('결재 검토 대사: 딱 맞는 증빙이 없으면 1% 안 차이를 알림', () => {
+  const ev = [36902, 35667, 7500, 1900, 8600].map((amount, i) => ({ id: i + 1, name: i < 2 ? '길찾기.png' : '하이패스.png', kind: i < 2 ? '길찾기 캡처' : '하이패스', amount, currency: 'KRW', vendor: '', place: '' }));
+  const [c] = RV.match([{ no: '1-1', vendor: '홍길동', memo: '', amount: 90369, budget: '국내교통비' }], ev).claims;
+  assert.deepEqual([c.how, c.diff], ['near', 200]);
+  assert.equal(RV.match([{ no: '1-1', vendor: '홍길동', memo: '', amount: 30000, budget: '국내교통비' }], ev).claims[0].how, 'none', '1% 넘게 다르면 증빙 없음');
+});
+
+test('AI: OpenAI 로도 PDF 를 보냄 (추론 모델엔 temperature 없음)', async () => {
+  const fetched = global.fetch; let body;
+  global.fetch = async (u, o) => { body = JSON.parse(o.body); return { ok: true, json: async () => ({ choices: [{ message: { content: '{}' } }] }) }; };
+  try {
+    await AI.completeWithFiles({ provider: 'openai', key: 'k', model: 'gpt-6.2-sol' }, 'Q', [{ mime: 'application/pdf', data: 'UERG', label: '첨부 1' }]);
+    assert.deepEqual(body.messages[0].content.at(-1), { type: 'file', file: { filename: '첨부 1.pdf', file_data: 'data:application/pdf;base64,UERG' } });
+    assert.equal(body.temperature, undefined);
+  } finally { global.fetch = fetched; }
+});
+
+test('AI: Claude 는 문서마다 같은 앞부분을 캐시 블록으로 보냄', async () => {
+  const fetched = global.fetch; let body;
+  global.fetch = async (u, o) => { body = JSON.parse(o.body); return { ok: true, json: async () => ({ content: [{ text: '{}' }] }) }; };
+  try {
+    await AI.completeWithFiles({ provider: 'anthropic', key: 'k' }, 'DOC', [], { head: 'RULES' });
+    assert.deepEqual(body.messages[0].content, [{ type: 'text', text: 'RULES', cache_control: { type: 'ephemeral' } }, { type: 'text', text: 'DOC' }]);
+  } finally { global.fetch = fetched; }
+});
+
+test('AI: 하루 한도 429 는 다시 보내지 않음', async () => {
+  const fetched = global.fetch; let n = 0;
+  global.fetch = async () => { n++; return { ok: false, status: 429, json: async () => ({ error: { message: 'Generate content requests per day limit exceeded on Free Tier.' } }) }; };
+  try { await assert.rejects(AI.complete({ provider: 'gemini', key: 'k', paid: true }, 'Q'), /하루 무료 한도/); assert.equal(n, 1); } finally { global.fetch = fetched; }
+});
+
+test('결재 검토 계산: 기준에 이름이 나온 사람이 결재라인에 있는지는 앱이 찾음', () => {
+  const rules = '- 결재라인에 박대표 대표님까지 포함되어 있어야 함', it = line => ({ text: '', refs: [], line });
+  assert.match(RV.factsOf(it(['결재 김철수(팀원·선임연구원) 승인', '결재 박대표(CEO·대표이사) 대기']), [], { rules }).text, /박대표 → 이 문서 결재라인에 있음/);
+  assert.doesNotMatch(RV.factsOf(it(['결재 김철수(팀원·선임연구원) 승인', '합의 홍길동(CFO·이사) 대기']), [], { rules }).text, /결재라인 확인/, '없다고는 앱이 단정하지 않음 (그 기준이 이 문서에 대는 것인지는 AI 가 판단)');
+  assert.doesNotMatch(RV.factsOf(it([]), [], { rules }).text, /결재라인 확인/, '결재라인을 못 읽었으면 단정하지 않음');
+});
+
+test('결재 검토 묶음: 결재라인을 AI 에 넘김', async () => {
+  const real = AI.completeWithFiles, prompts = [];
+  try {
+    fakeAI(() => []); const ask = AI.completeWithFiles; AI.completeWithFiles = (a, p, f) => { prompts.push(p); return ask(a, p, f); };
+    const it = { ...item('ln1', '본문'), line: ['결재 김철수(팀원·대리) 승인', '결재 홍길동(CFO·이사) 대기'] };
+    await RV.reviewBatch({}, [it, item('ln2', '본문')], { rules: '', rates: {} });   // 다른 시험과 첨부가 겹치면 읽은 값 캐시가 섞임
+    const p = prompts.filter(p => p.includes('<결재라인>')).join('\n');
+    assert.match(p, /<결재라인>\n1\. 결재 김철수\(팀원·대리\) 승인\n2\. 결재 홍길동\(CFO·이사\) 대기\n\(2명\. 마지막: 결재 홍길동\(CFO·이사\) 대기\)\n/);
+    assert.match(p, /<결재라인>\n\(못 읽음\)\n/, '예전에 읽어 둔 문서는 결재라인 없음');
+  } finally { AI.completeWithFiles = real; }
+});
 
 test('결재 검토 묶음: 길찾기 캡처는 연료비를 유류비 증빙으로, 편도 한 장이면 두 배', async () => {
   const real = AI.completeWithFiles;
@@ -1454,10 +1539,10 @@ test('결재 검토 묶음: 기준만 바뀌면 첨부는 다시 안 읽고 판�
     let asked = fakeAI(() => [{ kind: '카드매출전표', amount: 1000, currency: 'KRW' }]);
     const items = ['a', 'b', 'c'].map(x => item(x, t));
     assert.deepEqual((await RV.reviewBatch({}, items, { rules: '기준', rates: {} })).map(r => [r.doc.docId, r.review.verdict]), [['a', 'pass'], ['b', 'pass'], ['c', 'pass']]);
-    assert.deepEqual(asked, ['읽기 3', '판정'], '세 문서의 첨부를 한 번에 읽고, 판정도 한 번');
+    assert.deepEqual(asked, ['읽기 3', '판정', '판정', '판정'], '세 문서의 첨부는 한 번에 읽고, 판정은 문서마다 (묶으면 문서끼리 섞임)');
     asked = fakeAI(() => { throw new Error('다시 읽으면 안 됨'); }, () => [{ title: '새 기준', level: 'warn', detail: '' }]);
     assert.deepEqual((await RV.reviewBatch({}, items, { rules: '새 기준', rates: {} })).map(r => r.review.verdict), ['warning', 'warning', 'warning']);
-    assert.deepEqual(asked, ['판정']);
+    assert.deepEqual(asked, ['판정', '판정', '판정']);
     AI.completeWithFiles = async () => { throw new Error('AI 호출 실패 (429): quota'); };
     const over = await RV.reviewBatch({}, ['d', 'e'].map(x => item(x, t)), { rules: '', rates: {} });
     assert.ok(over.every(r => /429/.test(r.error.message)));
@@ -1471,8 +1556,18 @@ test('결재 검토 묶음: 기준만 바뀌면 첨부는 다시 안 읽고 판�
   try { await AI.completeWithFiles({ provider: 'gemini', key: 'k' }, 'Q', [{ mime: 'image/png', data: 'x', label: '첨부 1' }, { mime: 'image/png', data: 'y' }]); } finally { global.fetch = fetched; }
   assert.deepEqual(sent.contents[0].parts.map(p => p.text || p.inline_data.data), ['첨부 1', 'x', 'y', 'Q'], '첨부 번호를 파일 바로 앞에');
   assert.equal(sent.generationConfig.temperature, 0, '같은 자료면 같은 답');
-  assert.equal(RV.fitsBatch([], { ...item('a', ''), files: [{ data: 'x'.repeat(29e6) }] }), false);
-  assert.equal(RV.fitsBatch(Array(9).fill(item('a', '')), item('b', '')), true); assert.equal(RV.fitsBatch(Array(10).fill(item('a', '')), item('b', '')), false);
+  global.fetch = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }) });
+  try { const t0 = Date.now(); await Promise.all([1, 2, 3].map(() => AI.complete({ provider: 'gemini', key: 'k', paid: true }, 'Q'))); assert.ok(Date.now() - t0 < 1000, '유료 키는 간격 없이'); } finally { global.fetch = fetched; }
+});
+
+test('검토 자료 지문: 결재 진행·파일 이름은 안 보고, 본문·영수증·댓글이 바뀌면 달라짐', () => {
+  const base = { text: '본문', refs: [], comments: [], who: ['결재 홍(팀원)'], files: [{ name: 'KakaoTalk_1.jpg', data: 'AAA' }], unread: [] }, p = RV.printOf(base);
+  assert.equal(RV.printOf({ ...base, line: ['결재 홍(팀원) 승인'] }), p, '누가 승인해도 그대로');
+  assert.equal(RV.printOf({ ...base, files: [{ name: '영수증.jpg', data: 'AAA' }] }), p, '파일 이름만 바뀐 건 그대로');
+  assert.notEqual(RV.printOf({ ...base, files: [{ name: 'KakaoTalk_1.jpg', data: 'BBB' }] }), p, '영수증을 바꾸면');
+  assert.notEqual(RV.printOf({ ...base, text: '본문 고침' }), p);
+  assert.notEqual(RV.printOf({ ...base, comments: ['회계팀: 보완해 주세요'] }), p);
+  assert.notEqual(RV.printOf({ ...base, who: ['결재 홍(팀원)', '결재 이(대표)'] }), p, '결재라인 사람이 바뀌면');
 });
 
 test('교통비 최근 조회값: 높이 제한이 잘못 걸린 채 조회한 2~5종 값은 안 쓴다', () => {
