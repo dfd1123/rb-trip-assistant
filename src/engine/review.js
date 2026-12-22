@@ -2,7 +2,7 @@
 // 결재 검토: AI 가 증빙을 읽고 → 코드가 청구 줄과 맞춰 계산하고 → AI 가 그 계산에 [검토 기준]을 대 판정한다.
 // 기준은 회계팀이 바꾸므로 금액 규칙도 코드가 아니라 기준 글로 정함
 const AI = require('./ai');
-const { officeText } = require('./office');
+const { officeText, officeImages } = require('./office');
 
 const DEFAULT_RULES = `[공통]
 - 청구 줄(채주)마다 금액이 맞는 증빙이 있어야 함 (반려)
@@ -340,13 +340,16 @@ async function readDoc(gw, ai, doc) {
   for (const t of [text, ...refs.map(r => r.text)]) if (t.length > MAX_TEXT) unread.push({ name: '본문', why: '너무 길어 뒷부분은 검토하지 못했어요' });
   for (const [docId, where] of [[doc.docId, '결의서'], ...refRows.map(r => [String(r.docId), '참조 문서'])]) {
     for (const f of await tryRead(`${where} 첨부 목록`, () => gw.apiDocFiles(docId), [])) {
-      const name = f.ext && !f.name.toLowerCase().endsWith(`.${f.ext}`) ? `${f.name}.${f.ext}` : f.name, mime = AI.PROOF_MIME[f.ext], office = f.ext === 'docx' || f.ext === 'xlsx';
+      const name = f.ext && !f.name.toLowerCase().endsWith(`.${f.ext}`) ? `${f.name}.${f.ext}` : f.name, mime = AI.PROOF_MIME[f.ext], office = /^(docx|xlsx|pptx)$/.test(f.ext);
       if (!mime && !office) { unread.push({ name, why: '읽을 수 없는 형식이에요' }); continue; }
       await tryRead(name, async () => {
         const data = await gw.apiDownload(docId, f.fileSn);
         if (data.length * 0.75 > MAX_FILE) throw new Error('파일이 너무 커요 (15MB 이하)');
         if (seen.has(data)) return; seen.add(data);   // 결의서와 품의서에 같은 파일을 붙인 경우 두 번 세지 않게
-        files.push({ name, where, ...(office ? { text: officeText(Buffer.from(data, 'base64'), f.ext) } : { mime, data }) });
+        if (!office) return files.push({ name, where, mime, data });
+        // 오피스 문서는 글자와, 안에 붙인 그림(길찾기 캡처·영수증)을 따로
+        const buf = Buffer.from(data, 'base64');
+        files.push({ name, where, text: officeText(buf, f.ext) }, ...officeImages(buf).map((g, i) => ({ name: `${name} 그림 ${i + 1}`, where, mime: AI.PROOF_MIME[g.ext], data: g.data.toString('base64') })));
       });
     }
   }

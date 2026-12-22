@@ -561,6 +561,10 @@ test('워드·엑셀 발주서 글자 뽑기', () => {
   assert.equal(officeText(path.join(__dirname, 'fixtures', 'po.docx')), '구매 발주서\n품명\t수량\n모션 컨트롤러 & 케이블\t1');
   assert.equal(officeText(path.join(__dirname, 'fixtures', 'po.xlsx')), '품명\t단가\n모션 컨트롤러\t105000\n합계\t115500');
   assert.throws(() => officeText('x.xls'), /docx/);
+  // 길찾기 캡처를 pptx 에 붙여 올린 경우: 장마다 글자, 그림은 AI 가 읽는 형식만 (emf 빼고)
+  const pptx = path.join(__dirname, 'fixtures', 'route.pptx');
+  assert.equal(officeText(pptx), '교통비 & 길찾기\n왕복 21km\n\n둘째 장');
+  assert.deepEqual(require('../src/engine/office').officeImages(pptx).map(g => g.ext), ['png', 'jpeg']);
 });
 
 test('구매의뢰서: 제품 페이지 링크면 사유 칸에 링크·캡처·글 (html), 아니면 글만', () => {

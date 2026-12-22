@@ -1,5 +1,5 @@
 'use strict';
-// 워드(.docx)·엑셀(.xlsx) 발주서에서 글자만 뽑는다 (AI 는 PDF·이미지만 직접 읽으므로). 둘 다 zip 안의 XML 이라 압축만 풀면 된다.
+// 오피스 문서의 글자와 붙인 그림. AI 는 PDF·이미지만 직접 읽음. zip 안의 XML 이라 압축만 풀면 됨
 // ponytail: zip 은 로컬 파일 헤더를 차례로 읽는 최소 구현 (저장/deflate 만). 암호·분할 zip 은 안 됨 — 사무용 문서엔 없음.
 
 const fs = require('fs');
@@ -43,8 +43,10 @@ const xmlText = (xml, cellBreak) => unesc(String(xml).replace(/<w:del\b[^>]*\/>|
 
 /** .docx / .xlsx (경로, 또는 Buffer 와 확장자) → 글자. 표는 칸을 탭으로, 줄은 줄바꿈으로 */
 function officeText(file, ext = String(file).toLowerCase().split('.').pop()) {
-  if (ext !== 'docx' && ext !== 'xlsx') throw new Error('워드(.docx)·엑셀(.xlsx) 만 읽을 수 있어요. 옛 형식(.doc/.xls)은 저장할 때 새 형식으로 바꿔 주세요.');
+  if (!/^(docx|xlsx|pptx)$/.test(ext)) throw new Error('워드(.docx)·엑셀(.xlsx)·파워포인트(.pptx) 만 읽을 수 있어요. 옛 형식(.doc/.xls/.ppt)은 저장할 때 새 형식으로 바꿔 주세요.');
   const z = zipEntries(file);
+  if (ext === 'pptx') return [...z.keys()].filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    .map(k => unesc(z.get(k).toString('utf8').replace(/<\/a:p>/g, '\n').replace(/<[^>]+>/g, '')).trim()).filter(Boolean).join('\n\n');
   if (ext === 'docx') {
     const doc = z.get('word/document.xml'); if (!doc) throw new Error('워드 문서 본문을 찾지 못했어요');
     return xmlText(doc.toString('utf8'), '\t').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -74,4 +76,9 @@ function officeText(file, ext = String(file).toLowerCase().split('.').pop()) {
   return '';
 }
 
-module.exports = { officeText, zipEntries };
+/** 문서에 붙인 그림 (영수증·길찾기 캡처를 pptx·docx 에 붙여 올림). AI 가 읽는 형식만, 순서대로
+ * ponytail: 20장까지. 템플릿 로고 같은 그림도 섞이지만 AI 가 증빙이 아니면 건너뜀 */
+const officeImages = file => [...zipEntries(file)].filter(([k]) => /^(ppt|word|xl)\/media\/[^/]+\.(png|jpe?g|gif|webp)$/i.test(k))
+  .sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })).slice(0, 20).map(([k, data]) => ({ ext: k.split('.').pop().toLowerCase(), data }));
+
+module.exports = { officeText, officeImages, zipEntries };
