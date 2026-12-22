@@ -499,7 +499,7 @@ function startReview(body) {
   const send = d => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('review-progress', d); };
   // 검토가 도는 중에 새 문서가 오면 끝날 때까지 기다리지 않고 지금 검토의 바로 다음 차례로 끼움
   if (job && job.kind === 'review-run' && job.state === 'running' && reviewing?.docs) {
-    const now = reviewing, add = docs.filter(d => !now.docs.some(x => x.docId === d.docId));
+    const now = reviewing, add = docs.filter(d => !now.left.includes(d.docId));   // 이미 끝난 문서는 다시 검토로 또 넣을 수 있음
     now.docs.splice(now.next, 0, ...add); now.left.push(...add.map(d => d.docId)); now.total += add.length;
     return { ok: true, id: job.id, added: add.map(d => d.docId) };
   }
@@ -510,7 +510,7 @@ function startReview(body) {
     if (state === 'done') review = store.saveReview(docId, { ...review, basis, error: '', ...(shared ? {} : { reviewedAt: new Date().toISOString(), by: AI.PROVIDERS[ai.provider].label }) });
     if (state === 'done' && !shared && pool && print) pool.put(docId, print, review).catch(e => devLog(`[list] 검토 결과 올리기 실패: ${e.message}`));
     if (state === 'error') review = store.saveReview(docId, { basis, error });
-    if (state === 'run') now.next = docs.findIndex(d => d.docId === docId) + 1;
+    if (state === 'run') now.next = docs.findIndex((d, i) => i >= now.next && d.docId === docId) + 1;   // 다시 검토로 같은 문서가 두 번 들어 있을 수 있음
     if (state !== 'run') now.left = now.left.filter(x => x !== docId);
     send({ docId, state, review });
   } }); }, body.title);

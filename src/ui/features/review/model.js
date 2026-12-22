@@ -65,7 +65,7 @@ function autoReview() {
   if (more.length) addToReview(more);
 }
 // 검토가 도는 중에 온 새 문서: 끝날 때까지 '검토 전'으로 두지 않고 지금 검토의 다음 차례로
-async function addToReview(ids) {
+export async function addToReview(ids) {
   const { job } = rv.get(); ids.forEach(id => job.ids.add(id));
   const r = await rpc('/api/job/review-run', { ids, add: true }).catch(() => null), now = rv.get().job;
   if (r?.added?.length && now?.id === job.id) rv.set({ running: [...rv.get().running, ...r.added], job: { ...now, total: now.total + r.added.length } });

@@ -33,7 +33,7 @@ module.exports = {
     await t.set('#rvV', 'none'); await t.snap('검토 전만'); await t.set('#rvV', ''); await t.set('#rvQ', '소모품'); await t.snap('검색'); await t.set('#rvQ', 'cloud'); await t.snap('증빙으로 검색'); await t.set('#rvQ', '없는 말'); await t.snap('검색 결과 없음'); await t.set('#rvQ', '');
     await t.click('#rvFold'); await t.snap('리포트 접기'); await t.click('#rvFold');
     await t.click('#rvRules'); await t.snap('검토 기준'); await t.set('#rvRText', '권한 없음'); await t.click('#rvRSave'); await t.snap('목록 권한이 없으면 기준 창 위에 알림'); await t.click('#rvErrOk'); await t.set('#rvRText', '새 기준'); await t.click('#rvRSave'); await t.snap('기준 저장'); await t.click('#rvRules'); await t.snap('다시 열기'); await t.click('#rvRX');
-    await t.click('.rv-it[data-id="103"]'); await t.click('#rvOne'); await t.snap('한 문서 다시 검토'); await t.click('#rvRun'); await t.snap('검토 중지');
+    await t.click('.rv-it[data-id="103"]'); await t.click('#rvOne'); await t.snap('한 문서 다시 검토'); await t.click('.rv-it[data-id="101"]'); if (await t.js(`document.querySelector('#rvOne').disabled`)) throw new Error('검토 중이라고 다른 문서의 다시 검토가 막힘'); await t.click('.rv-it[data-id="103"]'); await t.click('#rvRun'); await t.snap('검토 중지');
     list = rows.filter(r => r.docId !== '103'); t.emit('review-changed', true); await t.settle(); await new Promise(r => setTimeout(r, 400)); await t.snap('처리한 문서가 빠지고 다음 문서');
     const read = t.jobs['review-list']; t.jobs['review-list'] = { running: true };
     const icon = async on => { if (await t.js(`!!document.querySelector('#rvReload .on')`) !== on) throw new Error(`새로고침 아이콘이 ${on ? '안 돎' : '안 멈춤'}`); };

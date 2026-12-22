@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { rpc } from '../../lib/api';
 import { Btn } from '../../components/bits';
 import { AutoInput } from '../../components/AutoInput';
-import { rv, VERDICT, LEVEL, runReview, commentsQuery, postComment, setDraft, setPicks, splitMentions } from './model';
+import { rv, VERDICT, LEVEL, runReview, addToReview, commentsQuery, postComment, setDraft, setPicks, splitMentions } from './model';
 
 /** 오른쪽 칸: AI 판정 + 보완 요청 문구 + 댓글 */
 export function Report({ doc, r }) {
@@ -16,7 +16,7 @@ export function Report({ doc, r }) {
 
 function Verdict({ doc, r }) {
   const { running, job } = rv.use(), run = running.includes(doc.docId);
-  const again = <Btn small id="rvOne" disabled={!!job} onClick={() => runReview([doc.docId])}>{run ? '검토 중…' : r.verdict || r.error ? '다시 검토' : '이 문서 검토'}</Btn>;
+  const again = <Btn small id="rvOne" disabled={run} onClick={() => job ? addToReview([doc.docId]) : runReview([doc.docId])}>{run ? '검토 중…' : r.verdict || r.error ? '다시 검토' : '이 문서 검토'}</Btn>;
   return <>
     {r.error && <div className="rv-sum"><div className="rv-sh"><span className="rv-v warn">검토 실패</span>{again}</div><p>{r.error}</p></div>}
     {r.verdict ? <><div className="rv-sum"><div className="rv-sh"><span className={`rv-v ${r.verdict}`}>{VERDICT[r.verdict]}</span><span className="sub" style={{ margin: '0 auto 0 8px' }}>{r.confidence != null && `신뢰도 ${Math.round(r.confidence * 100)}%`}</span>{!r.error && again}</div><p>{r.summary}</p></div>

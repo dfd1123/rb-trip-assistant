@@ -2091,6 +2091,32 @@
   "open": [],
   "calls": [
    [
+    "/api/review/comments",
+    {
+     "docId": "101"
+    }
+   ],
+   [
+    "/api/review/open",
+    {
+     "docId": "101",
+     "formId": "f0"
+    }
+   ],
+   [
+    "/api/review/comments",
+    {
+     "docId": "103"
+    }
+   ],
+   [
+    "/api/review/open",
+    {
+     "docId": "103",
+     "formId": "f2"
+    }
+   ],
+   [
     "/api/job/cancel",
     {}
    ]
