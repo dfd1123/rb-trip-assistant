@@ -1352,6 +1352,8 @@ test('결재 검토 계산: 청구 줄 ↔ 증빙 (같음·공급가액·여러 
   assert.deepEqual(s.claims.map(x => [x.how, x.ev]), [['sum', [1, 2]], ['same', [3]], ['over', [4]], ['none', []]]);
   assert.deepEqual([27102, 27000].map(n => RV.match([c(n)], [ev(1, 29812, { vendor: 'ANTHROPIC' }), ev(2, 22, { currency: 'USD' })]).claims[0].how), ['vat', 'over'], '남은 줄 하나·원화 증빙 하나면 결제액이 더 큰 것');
   assert.equal(RV.match([c(0)], [ev(1, 0)]).claims[0].how, 'zero', '0원 줄은 증빙 없이도 맞음');
+  assert.deepEqual(['over', [1, 2, 3]], (x => [x.how, x.ev])(RV.match([c(160000)], [ev(1, 115840), ev(2, 23400), ev(3, 22120)]).claims[0]), '남은 줄 하나·여러 장 합이 더 크면 청구액만큼만 청구');
+  assert.equal(RV.match([c(160000)], [ev(1, 115840), ev(2, 23400)]).claims[0].how, 'none', '합이 모자라면 증빙 없음');
   // 159413: 5만원 청구에 $110 인보이스. 환율을 알면 더 큰 결제, 모르면 맞는 증빙 없음
   const usd = rate => RV.match([c(50000, 'OpenAI')], [ev(1, 110, { currency: 'USD', vendor: 'OpenAI OpCo, LLC' })], rate).claims[0].how;
   assert.deepEqual([usd(1400), usd(null), usd(400)], ['over', 'none', 'none']);

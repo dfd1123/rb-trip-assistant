@@ -167,6 +167,10 @@ function match(claims, evidence, usd = null, rates = {}) {
   // 딱 맞는 게 없으면 1%(최대 1,000원) 안으로 가까운 증빙: 잘못 읽은 숫자나 계산 실수라 '증빙 없음'이 아니라 차이로 알림
   for (const r of open()) { const tol = Math.min(1000, Math.max(100, Math.round(r.amount * 0.01))), one = pool(r).find(e => Math.abs(e.amount - r.amount) <= tol);
     const ids = one ? [one.id] : subsetSum(pool(r), r.amount, tol); if (ids) { take(r, ids, 'near'); r.diff = ids.reduce((n, i) => n + get(i).amount, 0) - r.amount; } }
+  // 남은 줄 하나에 남은 증빙 여러 장의 합이 더 큼 (동호회비 16만원에 영수증 3장 161,360원): 청구액만큼만 청구한 것
+  // 식대·교통비 줄은 끼니 한도·날짜로 따로 맞추므로 제외 (남은 영수증을 다 넣으면 엉뚱한 것까지 들어감)
+  const [rest] = open(), paid = rest && !SORT.some(([, re]) => re.test(`${rest.memo} ${rest.budget || ''}`)) ? pool(rest, true) : [];
+  if (open().length === 1 && paid.length > 1 && paid.reduce((n, e) => n + e.amount, 0) > rest.amount) take(rest, paid.map(e => e.id), 'over');
   return { claims: out, unused: [...free] };
 }
 const howOf = c => c.how === 'near' ? `증빙 합계가 청구액보다 ${won(Math.abs(c.diff))} ${c.diff > 0 ? '많음' : '적음'}` : HOW[c.how];
