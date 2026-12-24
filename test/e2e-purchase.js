@@ -109,7 +109,9 @@ app.whenReady().then(async () => {
     const vdate = (() => { const d = new Date(); d.setDate(d.getDate() + 14); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
     const vdata = { type: 'C', name: '김철수', org: '현대자동차', position: '부장', count: 3, date: vdate, time: '14:00~16:00', purpose: 'AMR 협업 미팅', dept: '자율주행팀', host: '이정우',
       areas: [{ area: '7층', detail: '외부회의실' }, { area: '7층 대회의실' }], shoot: ['해당없음'] };
+    await gw.webContents.executeJavaScript('localStorage.composeSlow = 12000');   // 결재작성 본문이 늦게 뜸 (2026-12-24: 8.5초 만에 포기해 양식을 못 열었음)
     const vr = await runner.runVisitor(env, vdata);
+    assert.equal(await gw.webContents.executeJavaScript('localStorage.composeSlow || ""'), '', '느린 화면을 실제로 거침');
     const vpop = BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && /compose\.html/.test(w.webContents.getURL()) && /방문객|%EB%B0%A9%EB%AC%B8%EA%B0%9D/.test(w.webContents.getURL()));
     assert.ok(vpop, '방문객 작성 창: ' + BrowserWindow.getAllWindows().map(w => w.isDestroyed() ? '' : w.webContents.getURL()).join(' | '));
     const vs = await vpop.webContents.executeJavaScript(`({ title: document.getElementById('title').value, chips: window.__chips || [],

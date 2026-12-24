@@ -1966,8 +1966,10 @@ class Amaranth {
     const FIND = f => { const hit = all('dt p, dt, li p, li').filter(e => vis(e) && norm(e.textContent) === norm(f)); return hit[0] || null; };
     const popupPromise = new Promise(resolve => this.win.webContents.once('did-create-window', w => resolve(w)));
     try {
-      if (!(await this.waitScreen(COMPOSE_PATH, FIND, { args: [formName], timeout: 6000 }))) {
-        // 목록에 안 보이면 검색칸에 이름을 넣고 찾는다
+      // 재로그인 직후엔 제목만 뜨고 본문(검색칸·목록)이 10초 넘게 비어 있기도 한다 → 양식 목록이 그려질 때까지 먼저 기다림 (2026-12-24)
+      await this.waitScreen(COMPOSE_PATH, () => all('dt p').some(vis), { message: '결재작성 화면에 양식 목록이 뜨지 않았어요' });
+      if (!(await p.waitFor(FIND, [formName], { timeout: 2000 }))) {
+        // 첫 목록에 없는 양식도 있다(방문객 등) → 검색칸에 이름을 넣고 찾는다
         await p.clickWhere(() => all('input[type=text], input:not([type])').filter(i => vis(i) && /검색|양식/.test((i.placeholder || '') + (i.title || '')) ).pop() || all('input[type=text], input:not([type])').filter(vis)[0]);
         await p.selectAll(); await p.type(formName); await p.key('Enter'); await sleep(1500);
         await p.waitFor(FIND, [formName], { timeout: 8000, message: `결재작성 목록에서 '${formName}' 양식을 못 찾았어요` });
@@ -1975,7 +1977,7 @@ class Amaranth {
       await p.clickWhere(FIND, formName);
     } catch (e) {
       await this.debugDump('compose-form', '결재작성');
-      await ui.assist(`'${formName}' 양식을 자동으로 못 열었어요 (${e.message}). [작업 중인 창 열기]에서 결재작성 › 전체 양식의 '${formName}'을 직접 눌러 작성 창을 띄운 뒤 [계속]을 눌러 주세요.`);
+      await ui.assist(`'${formName}' 양식을 자동으로 못 열었어요 (${e.message}). [작업 중인 창 열기]에서 결재작성 검색칸에서 '${formName}'을 찾아 직접 눌러 작성 창을 띄운 뒤 [계속]을 눌러 주세요.`);
     }
     const popup = await Promise.race([popupPromise, sleep(30000).then(() => null)]);
     if (!popup) throw new Error('전자결재 작성 창이 열리지 않았습니다.');
